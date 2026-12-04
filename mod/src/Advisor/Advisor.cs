@@ -134,7 +134,7 @@ public sealed class AdvisorLoop : IDisposable
             () => _autoPlay.Enabled,
             en =>
             {
-                if (_autoPlay.Enabled != en)
+                if (_autoPlay.Enabled != en && AutoPlay.AutomationAllowed)
                 {
                     _autoPlay.Enabled = en;
                     _autoPlay.ResetPending();
@@ -348,16 +348,17 @@ public sealed class AdvisorLoop : IDisposable
 
     private string CurrentRunCharacterId()
     {
-        if (_shownState is ScanState.NoRun or ScanState.Multiplayer)
+        if (_shownState == ScanState.NoRun)
         {
             return "";
         }
         try
         {
             RunState? run = RunManager.Instance?.DebugOnlyGetState();
-            if (run != null && run.Players.Count == 1 && run.Players[0]?.Character?.Id != null)
+            int seat = run == null ? -1 : RunContext.FindLocalSeat(run, RunContext.IsMultiplayerSession);
+            if (seat >= 0 && run!.Players[seat].Character?.Id != null)
             {
-                return Labels.NormalizeCharacterId(run.Players[0].Character.Id.Entry);
+                return Labels.NormalizeCharacterId(run.Players[seat].Character.Id.Entry);
             }
         }
         catch { }
@@ -722,7 +723,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             AssistTop();
         }
-        if (ap && !_autoplayDown)
+        if (ap && !_autoplayDown && AutoPlay.AutomationAllowed)
         {
             _autoPlay.Enabled = !_autoPlay.Enabled;
             _autoPlay.ResetPending();
@@ -750,6 +751,10 @@ public sealed class AdvisorLoop : IDisposable
     /// <summary>Applies the recommended action of the current decision (only when assist_click_enabled is true).</summary>
     public bool AssistTop()
     {
+        if (RunContext.IsMultiplayerSession)
+        {
+            return false;
+        }
         JsonObject? reply = AskReply;
         Decision? d = AskDecision;
         if (reply == null || d == null || Assist == null)
@@ -802,16 +807,15 @@ public sealed class AdvisorLoop : IDisposable
         ScanGeneration++;
         ScanResult r = _scanner.Scan();
         LastScan = r;
-        if (r.State is ScanState.NoRun or ScanState.Multiplayer)
+        if (r.State == ScanState.NoRun)
         {
+            if (_shownState != ScanState.NoRun)
+            {
+                _serial++;
+            }
             ResetRunState();
             _shownState = r.State;
-            if (r.State == ScanState.Multiplayer)
-            {
-                _hud.SetStatus(Labels.Chinese ? "多人对局：暂不支持" : "multiplayer run: not supported");
-                _hud.SetQuickActions(null);
-            }
-            else if (!_client.Connected)
+            if (!_client.Connected)
             {
                 ConnectionStatus(null);
             }
@@ -822,7 +826,7 @@ public sealed class AdvisorLoop : IDisposable
                 _hud.SetStatus(!string.IsNullOrEmpty(_autoPlayWarning) ? _autoPlayWarning : readyText);
                 _hud.SetQuickActions(null);
             }
-            _hud.SetContext("");
+            _hud.SetContext(r.IsMultiplayer ? MultiplayerLabel : "");
             _hud.ClearRows();
             _hud.SetMetrics(null, null, null, null, null);
             _marks.Clear();
@@ -834,6 +838,20 @@ public sealed class AdvisorLoop : IDisposable
             AskDecision = null;
             _marks.Clear();
             _lastMarked = -1;
+            if (r.IsMultiplayer)
+            {
+                if (_shownState is ScanState.Ask or ScanState.Auto)
+                {
+                    _serial++;
+                }
+                _shownState = ScanState.Busy;
+                _lastHash = 0;
+                _shownSerial = -1;
+                _reply = null;
+                _hud.SetContext(MultiplayerLabel);
+                _hud.ClearRows();
+                _hud.SetMetrics(null, null, null, null, null);
+            }
             ConnectionStatus(Labels.Chinese ? "等待中 · " + BusyText(r.Note) : "waiting · " + r.Note);
             UpdateMismatchWarning();
             return;
@@ -864,6 +882,11 @@ public sealed class AdvisorLoop : IDisposable
         }
         _lastHash = hash;
         _serverError = "";
+        if (r.IsMultiplayer)
+        {
+            _marks.Clear();
+            _hud.SetMetrics(null, null, null, null, null);
+        }
         ResolvePrevious(r);
         _shownState = r.State;
         _shownKind = d.Kind;
@@ -883,7 +906,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             _shownLabels.Add(Labels.Of(d, i));
         }
-        _contextLine = ContextLine(d, r);
+        _contextLine = ContextLine(d);
         _reply = null;
         Request req = new Request { Serial = ++_serial, Frame = frame };
         req.Header["op"] = "infer";
@@ -1332,7 +1355,7 @@ public sealed class AdvisorLoop : IDisposable
     {
         UpdateHeaderModel();
         UpdateMismatchWarning();
-        if (_shownState is ScanState.NoRun or ScanState.Multiplayer)
+        if (_shownState is ScanState.NoRun or ScanState.Busy)
         {
             return;
         }
@@ -1348,8 +1371,11 @@ public sealed class AdvisorLoop : IDisposable
             "reward_relic_order" or "relic_before_card" => Labels.Chinese ? " · [UXGuard 先领遗物再选牌]" : " · [UXGuard claim relic first]",
             _ => "",
         };
-        _hud.SetContext((_shownState == ScanState.Auto
-            ? kind + (Labels.Chinese ? " · 自动推进（训练时不询问模型）" : " · auto-advanced (not asked in training)")
+        bool multiplayer = LastScan?.IsMultiplayer == true;
+        _hud.SetContext((multiplayer ? MultiplayerLabel + " · " : "") + (_shownState == ScanState.Auto
+            ? kind + (multiplayer
+                ? (Labels.Chinese ? " · 建议推进" : " · continue suggested")
+                : (Labels.Chinese ? " · 自动推进（训练时不询问模型）" : " · auto-advanced (not asked in training)"))
             : kind + _contextLine) + uxNote);
         if (reply == null)
         {
@@ -1369,7 +1395,8 @@ public sealed class AdvisorLoop : IDisposable
             return;
         }
         bool inCombat = reply["hp_pred"] != null && reply["hp_pred"]!.GetValueKind() != System.Text.Json.JsonValueKind.Null;
-        _hud.SetMetrics(Num(reply["pwin"]), Num(reply["value"]), inCombat ? Num(reply["hp_pred"]) : null, Num(reply["floors_pred"]),
+        _hud.SetMetrics(multiplayer ? null : Num(reply["pwin"]), multiplayer ? null : Num(reply["value"]),
+            inCombat && !multiplayer ? Num(reply["hp_pred"]) : null, multiplayer ? null : Num(reply["floors_pred"]),
             Num(reply["infer_ms"]) + _encodeMs);
         JsonArray acts = (JsonArray)reply["actions"]!;
         // Collapse identical actions (e.g. duplicate cards in hand) while STRICTLY preserving the server's
@@ -1470,14 +1497,16 @@ public sealed class AdvisorLoop : IDisposable
 
     private static double? Num(JsonNode? n) => n == null || n.GetValueKind() == System.Text.Json.JsonValueKind.Null ? null : (double)n;
 
-    private static string ContextLine(Decision d, ScanResult r)
+    private static string MultiplayerLabel => Labels.Chinese ? "联机只读顾问" : "Co-op advisor · read only";
+
+    private static string ContextLine(Decision d)
     {
         bool zh = Labels.Chinese;
         RunState? run = d.Episode?.Run;
         string floor = run == null ? "" : (zh ? $" · 第{run.CurrentActIndex + 1}幕 {run.TotalFloor}层" : $" · act {run.CurrentActIndex + 1} floor {run.TotalFloor}");
         if (d.Context is CombatContext cc && cc.State != null)
         {
-            var pcs = run?.Players[0].PlayerCombatState;
+            var pcs = d.Episode?.LocalPlayer.PlayerCombatState;
             return floor + (zh ? $" · 回合 {cc.State.RoundNumber}" : $" · turn {cc.State.RoundNumber}") + (pcs != null ? (zh ? $" · 能量 {pcs.Energy}" : $" · energy {pcs.Energy}") : "");
         }
         if (d.Context is CardSelectContext sc)
@@ -1492,6 +1521,9 @@ public sealed class AdvisorLoop : IDisposable
         "EnemySide" => "敌方回合",
         "ExecutorRunning" or "QueueNotEmpty" or "busy" => "动作执行中",
         "EndingPlayerTurn" => "回合结束中",
+        "ReadyToEndTurn" or "waiting for teammates" => "等待队友",
+        "local player synchronizing" => "正在同步本机玩家",
+        "party exceeds four player seats" => "联机队伍超过四个席位",
         "room change" => "切换房间",
         "popup" => "弹窗",
         "paused" => "已暂停",

@@ -149,9 +149,14 @@ public sealed class FrameSource
     /// <summary>Encodes an OBS frame; the bytes are copied (the encoder reuses its buffer).</summary>
     public byte[] Encode(Decision d, int episodeId, int stepId, int autoSteps)
     {
-        if (!DrawKnowledgeTracker.IsFullyInstalled)
+        bool multiplayer = d.Episode?.IsMultiplayer == true;
+        // TEAM exposes every seat's private rows. Use the local SEAT view in co-op.
+        Encoder.Options.ViewMode = multiplayer ? 1 : 0;
+        Encoder.Options.ViewSeat = multiplayer ? d.ActingSeat : -1;
+        Encoder.Options.KnownDrawPositions = !multiplayer && DrawKnowledgeTracker.IsFullyInstalled
+            && (EffectiveResetFlags & ResetFlag.KnownDrawPositions) != 0;
+        if (multiplayer || !DrawKnowledgeTracker.IsFullyInstalled)
         {
-            Encoder.Options.KnownDrawPositions = false;
             d.Episode?.DrawKnowledge.Clear();
         }
         Encoder.EncodeDecision(d, episodeId, stepId, autoSteps);

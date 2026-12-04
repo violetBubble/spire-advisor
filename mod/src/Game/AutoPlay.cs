@@ -34,7 +34,26 @@ namespace SpireAdvisor.Game;
 /// </summary>
 public sealed class AutoPlay
 {
-    public bool Enabled { get; set; }
+    private bool _enabled;
+    internal static bool AutomationAllowed
+    {
+        get
+        {
+            if (RunContext.IsMultiplayerSession)
+            {
+                return false;
+            }
+            var stack = NGame.Instance?.MainMenu?.SubmenuStack;
+            return stack == null || !stack._submenus.Any(screen =>
+                screen is NMultiplayerSubmenu or NMultiplayerLoadGameScreen);
+        }
+    }
+
+    public bool Enabled
+    {
+        get => _enabled && AutomationAllowed;
+        set => _enabled = value && AutomationAllowed;
+    }
     public bool AutoRestart { get; set; }
     public string Character { get; set; } = "AUTO";
     public int Ascension { get; set; } = -1;
@@ -151,6 +170,14 @@ public sealed class AutoPlay
     public void Tick(AdvisorLoop loop, double nowMs, bool paused = false)
     {
         _lastTickMs = nowMs;
+        if (!AutomationAllowed)
+        {
+            if (_enabled)
+            {
+                TripCircuitBreaker("联机只读顾问 · 自动爬塔已关闭", "Co-op advisor · auto-play turned off");
+            }
+            return;
+        }
 
         // Always remember the player's actual character & ascension even before F10 Auto-Play is turned on,
         // so Auto-Restart ("AUTO" / -1) seamlessly continues the same character & ascension after game over.
@@ -342,7 +369,7 @@ public sealed class AutoPlay
         }
 
         ScanResult? scan = loop.LastScan;
-        if (scan == null || scan.State is ScanState.NoRun or ScanState.Multiplayer or ScanState.Busy)
+        if (scan == null || scan.State is ScanState.NoRun or ScanState.Busy)
         {
             _pendingSig = 0;
             return;

@@ -1,9 +1,9 @@
 {
   "id": "SpireAdvisor",
-  "name": "SpireAdvisor — AI Advisor & Auto-Play",
+  "name": "SpireAdvisor — Co-op Advisor & Solo Auto-Play",
   "author": "YuuLuo",
-  "description": "Real-time AI decision advisor & watchable auto-play for Slay the Spire 2 (v0.114.0). Bundles the local Python inference server with automatic start/stop on game launch/exit, Top-K highlights, and an in-game settings menu (F11). Read-only by default; never modifies saves or RNG.",
-  "version": "1.7.3",
+  "description": "Real-time AI recommendations and Top-K highlights for Slay the Spire 2 v0.114.0. Co-op uses a read-only advisor for the local seat. Single-player also supports opt-in assist and auto-play.",
+  "version": "1.7.3-coop.1",
   "has_pck": false,
   "has_dll": true,
   "dependencies": [],

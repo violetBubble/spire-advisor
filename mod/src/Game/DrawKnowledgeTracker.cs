@@ -222,7 +222,8 @@ public static class DrawKnowledgeTracker
         }
     }
 
-    private static RunContext? CurrentCtx() => IsFullyInstalled ? Entry.Loop?.CurrentRunContext : null;
+    private static RunContext? CurrentCtx() =>
+        IsFullyInstalled && !RunContext.IsMultiplayerSession ? Entry.Loop?.CurrentRunContext : null;
 
     // -----------------------------------------------------------------------------------------------------
     //  1. Initial combat shuffle (CardPile.RandomizeOrderInternal)

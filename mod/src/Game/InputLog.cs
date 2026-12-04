@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Events;
@@ -97,6 +98,10 @@ public static class InputLog
 
     private static void PreEnqueue(GameAction action)
     {
+        if (RunContext.IsMultiplayerSession && action.OwnerId != LocalContext.NetId)
+        {
+            return;
+        }
         switch (action)
         {
             case PlayCardAction pc:

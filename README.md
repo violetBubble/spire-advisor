@@ -6,6 +6,17 @@
 
 ---
 
+## Co-op Advisor / 联机只读顾问
+
+This fork targets Slay the Spire 2 **v0.114.0**. Install it on the host or guest who wants recommendations. The HUD ranks the local player's actions and highlights local cards, potion slots, and targets. It also supports local rewards, shops, and map voting. The display clears while the local player is waiting or resynchronizing.
+
+联机版适配 **v0.114.0**。需要建议的房主或队员安装即可。HUD 会按本机玩家的角色选模，在战斗、奖励、商店和地图投票等界面显示建议。等待队友或重新同步时，旧建议会清除。
+
+- Co-op displays action recommendations and inference latency. F9 assist, F10 auto-play, and model win estimates are single-player features.
+- 联机显示动作推荐和推理耗时。F9 单步辅助、F10 自动爬塔和模型胜率估计用于单人模式。
+- Use the Windows ZIP from this fork or build with the instructions below. Enable one copy of SpireAdvisor and put the matching SpireNet `.pt` checkpoint in the folder opened by F11.
+- 使用 fork 的 Windows 安装包，或按下文从源码构建。启用一份 SpireAdvisor，在 F11 打开的模型目录放入对应角色的 SpireNet `.pt` 权重。
+
 ## What's New in v1.7.3 / v1.7.3 更新亮点
 
 - **Fix Pandora's Box RNG Double-Evaluation Bug / 修复潘多拉魔盒延迟迭代器被二次遍历导致 RNG 多抽一轮的问题**：Vanilla `PandorasBox.AfterObtained()` passes a deferred LINQ `source.Select(c => new CardTransformation(c, CardFactory.CreateRandomCardForTransform(..., PlayerRng.Transformations)))` into `CardCmd.Transform`. Previously, `DrawKnowledgeTracker.TransformPrefix` iterated `transformations` before `CardCmd.Transform`, consuming an extra round of `PlayerRng.Transformations` rolls before the game iterated it again. Fixed `TransformPrefix`, `UpgradePrefix`, and `CmdAddPrefix` to skip out-of-combat deck transforms/upgrades entirely and materialize non-collection `IEnumerable<T>` sequences once via `ref`, guaranteeing 100% vanilla seed & RNG parity!

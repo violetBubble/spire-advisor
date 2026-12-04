@@ -55,7 +55,7 @@ public static class Assist
 
     public static void Apply(Decision d, int index)
     {
-        if (Running)
+        if (Running || RunContext.IsMultiplayerSession || d.Episode?.IsMultiplayer == true)
         {
             return;
         }

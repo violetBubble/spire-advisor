@@ -34,9 +34,6 @@ public enum ScanState
     /// <summary>No run, game over, main menu.</summary>
     NoRun,
 
-    /// <summary>A run with more than one player: not supported.</summary>
-    Multiplayer,
-
     /// <summary>The game is busy (animation, enemy turn, room change, an action executing): no decision point.</summary>
     Busy,
 
@@ -50,6 +47,7 @@ public enum ScanState
 public sealed class ScanResult
 {
     public ScanState State;
+    public bool IsMultiplayer;
     public string Note = "";
     public Decision Decision = null!;
 
@@ -63,7 +61,7 @@ public sealed class ScanResult
 }
 
 /// <summary>
-/// Finds the decision point the real client is at and builds the host's Decision for it (single seat), in the host's
+/// Finds the local player's decision point and builds the host's Decision for it, in the host's
 /// priority order (DRIVER-API.md 5.2): an open selection prompt first, then the map, the reward screen, the combat,
 /// the room. The central rules of RunDriver.Ask are applied (frame extensions, abandon filter, canonical sort, auto
 /// gold, auto single). Main thread only.
@@ -87,7 +85,6 @@ public sealed class Scanner
     private readonly SpireAdvisor.Advisor.FrameSource _frames;
 
     private CardSelectBuilder? _selection;
-    private RunState? _run;
 
     public RunContext? Context { get; private set; }
 
@@ -104,18 +101,26 @@ public sealed class Scanner
 
     public RunContext? EnsureRunContext()
     {
-        RunState? run = RunManager.Instance?.DebugOnlyGetState();
-        if (run == null)
+        RunManager? manager = RunManager.Instance;
+        RunState? run = manager?.DebugOnlyGetState();
+        bool multiplayer = RunContext.IsMultiplayerSession;
+        int seat = run == null ? -1 : RunContext.FindLocalSeat(run, multiplayer);
+        if (run == null || seat < 0 || (multiplayer && manager!.NetService?.IsConnected != true))
         {
+            if (Context != null)
+            {
+                _selection = null;
+                SelectionCapture.Clear();
+                Context = null;
+            }
             return null;
         }
-        if (!ReferenceEquals(run, _run))
+        if (Context == null || !ReferenceEquals(Context.Run, run) || Context.LocalSeat != seat
+            || !ReferenceEquals(Context.LocalPlayer, run.Players[seat]) || Context.IsMultiplayer != multiplayer)
         {
-            _run = run;
-            Context = new RunContext(run, Counters);
+            Context = new RunContext(run, Counters, seat, multiplayer);
             Episode++;
             _selection = null;
-            SelectionCapture.Clear();
             DrawKnowledgeTracker.ResetTransientState();
         }
         return Context;
@@ -128,26 +133,24 @@ public sealed class Scanner
         r.Selection = null;
         r.UiOnly = false;
         r.Note = "";
+        r.IsMultiplayer = RunContext.IsMultiplayerSession;
         RunManager rm = RunManager.Instance;
         RunState? run = rm.DebugOnlyGetState();
+        RunContext? context = EnsureRunContext();
         if (run == null || NRun.Instance == null)
         {
-            if (run == null)
-            {
-                _run = null;
-                Context = null;
-            }
-            else
-            {
-                EnsureRunContext();
-            }
             r.State = ScanState.NoRun;
             return r;
         }
-        EnsureRunContext();
-        if (run.Players.Count != 1)
+        r.State = ScanState.Busy;
+        if (context == null)
         {
-            r.State = ScanState.Multiplayer;
+            r.Note = "local player synchronizing";
+            return r;
+        }
+        if (run.Players.Count > 4)
+        {
+            r.Note = "party exceeds four player seats";
             return r;
         }
         if (rm.HasRunEnded || NOverlayStack.Instance?.Peek() is NGameOverScreen)
@@ -159,12 +162,11 @@ public sealed class Scanner
         if (run.IsGameOver)
         {
             // Guard against transient HP==0 frames during Fairy in a Bottle / Lizard Tail revivals.
-            r.State = ScanState.Busy;
             r.Note = "reviving";
             return r;
         }
-        Player me = run.Players[0];
-        r.State = ScanState.Busy;
+        Player me = context.LocalPlayer;
+        int seat = context.LocalSeat;
         if (rm.IsChangingRooms || (NMapScreen.Instance?.IsTraveling ?? false))
         {
             r.Note = "room change";
@@ -186,9 +188,9 @@ public sealed class Scanner
                 EventModel? activeEvent = run.CurrentRoom is EventRoom ? rm.EventSynchronizer.GetEventForPlayer(me) : null;
                 _confirm.Key = ConfirmKeys.AbandonRun;
                 _confirm.SourceModel = activeEvent;
-                _d.Reset(DecisionKind.Confirm, null, actingSeat: 0, context: _confirm);
-                _d.Add(Verb.ChooseOption, 0, GameRef.OfConfirm(false));
-                _d.Add(Verb.ChooseOption, 0, GameRef.OfConfirm(true), flags: ActionFlags.Abandon);
+                _d.Reset(DecisionKind.Confirm, null, actingSeat: seat, context: _confirm);
+                _d.Add(Verb.ChooseOption, seat, GameRef.OfConfirm(false));
+                _d.Add(Verb.ChooseOption, seat, GameRef.OfConfirm(true), flags: ActionFlags.Abandon);
                 built = true;
             }
             else
@@ -205,14 +207,14 @@ public sealed class Scanner
                 return r;
             }
             WinHistory.Fill(run, Counters);
-            built = BuildDecision(rm, run, me, r);
+            built = BuildDecision(context, r);
         }
         if (!built)
         {
             return r;
         }
         Decision d = _d;
-        d.Episode = Context!;
+        d.Episode = context;
         if (d.Kind is DecisionKind.Map or DecisionKind.Shop or DecisionKind.Rest or DecisionKind.Event or DecisionKind.Reward or DecisionKind.Treasure)
         {
             RoomDecisions.ExtendPotions(run, me, d);
@@ -250,19 +252,18 @@ public sealed class Scanner
         return !rm.ActionExecutor.IsRunning && rm.ActionExecutor.CurrentlyRunningAction == null && rm.ActionQueueSet.IsEmpty;
     }
 
-    private bool BuildDecision(RunManager rm, RunState run, Player me, ScanResult r)
+    private bool BuildDecision(RunContext context, ScanResult r)
     {
+        RunManager rm = context.RunManager;
+        RunState run = context.Run;
+        Player me = context.LocalPlayer;
+        int seat = context.LocalSeat;
         IOverlayScreen? top = NOverlayStack.Instance?.Peek();
 
         // P1: a selection prompt the game is waiting for (CARD_SELECT), or a nested selection screen.
-        SelectionPrompt? prompt = SelectionCapture.Top();
+        SelectionPrompt? prompt = SelectionCapture.Top(me);
         if (prompt != null)
         {
-            if (!ReferenceEquals(prompt.Player, me))
-            {
-                r.Note = "prompt of another player";
-                return false;
-            }
             IReadOnlyCollection<CardModel>? selected = OpenSelection(prompt, top);
             if (selected == null)
             {
@@ -280,18 +281,18 @@ public sealed class Scanner
             }
             if (_selection == null || !ReferenceEquals(_selection.Prompt, prompt))
             {
-                _selection = new CardSelectBuilder(prompt, Context!, _frames.ClassProvider, 0);
+                _selection = new CardSelectBuilder(prompt, context, _frames.ClassProvider, seat);
             }
-            _selection.Build(_d, selected, 0);
+            _selection.Build(_d, selected, seat);
             return true;
         }
         _selection = null;
         switch (top)
         {
             case NCardRewardSelectionScreen crs:
-                return CardRewardDecision(crs, top, r);
+                return CardRewardDecision(crs, context, r);
             case NChooseABundleSelectionScreen bs:
-                RoomDecisions.Bundle(me, bs._bundles, bs._canSkip, _bundle, _d);
+                RoomDecisions.Bundle(me, bs._bundles, bs._canSkip, seat, _bundle, _d);
                 return true;
             case NCrystalSphereScreen cs when cs._entity.DivinationCount > 0:
                 if (!Quiet(rm))
@@ -299,7 +300,7 @@ public sealed class Scanner
                     r.Note = "crystal sphere";
                     return false;
                 }
-                RoomDecisions.Crystal(cs._entity, _crystal, _d);
+                RoomDecisions.Crystal(cs._entity, seat, _crystal, _d);
                 return true;
         }
 
@@ -307,17 +308,32 @@ public sealed class Scanner
         NMapScreen? map = NMapScreen.Instance;
         if (map != null && map.IsOpen && map.IsTravelEnabled)
         {
+            if (context.IsMultiplayer && (context.SeatStatusBits(seat) & (int)SeatStatus.VotedMap) != 0)
+            {
+                r.Note = "waiting for teammates";
+                return false;
+            }
             if (!Quiet(rm))
             {
                 r.Note = "busy";
                 return false;
             }
-            return RoomDecisions.Map(run, _map, _d);
+            return RoomDecisions.Map(context, _map, _d);
         }
 
         if (top is NRewardsScreen rw)
         {
             RewardsSet set = rw._rewardsSet;
+            if (!ReferenceEquals(set.Player, me))
+            {
+                r.Note = "rewards";
+                return false;
+            }
+            if (context.IsMultiplayer && (context.SeatStatusBits(seat) & (int)SeatStatus.ActReady) != 0)
+            {
+                r.Note = "waiting for teammates";
+                return false;
+            }
             bool completed = rm.RewardsSetSynchronizer.IsRewardsSetCompleted(set);
             if ((completed && !rw._isTerminal) || !Quiet(rm))
             {
@@ -326,7 +342,7 @@ public sealed class Scanner
             }
             _reward.Set = set;
             _reward.Terminal = rw._isTerminal;
-            RoomDecisions.Reward(run, set, _reward, _d);
+            RoomDecisions.Reward(run, set, seat, _reward, _d);
             return true;
         }
 
@@ -350,7 +366,7 @@ public sealed class Scanner
         CombatManager cm = CombatManager.Instance;
         if (cm.IsInProgress)
         {
-            NotReady why = CombatDecision.Enumerate(cm, rm, me, _combat, _d.Reset(DecisionKind.Combat, null, actingSeat: 0, context: _combat));
+            NotReady why = CombatDecision.Enumerate(cm, rm, me, _combat, _d.Reset(DecisionKind.Combat, null, actingSeat: seat, context: _combat));
             if (why != NotReady.Ready)
             {
                 r.Note = why.ToString();
@@ -376,6 +392,12 @@ public sealed class Scanner
         if (ev != null && run.CurrentRoom is EventRoom)
         {
             EventModel model = rm.EventSynchronizer.GetEventForPlayer(me);
+            if (context.IsMultiplayer && !model.IsFinished && rm.EventSynchronizer.IsShared
+                && rm.EventSynchronizer.GetPlayerVote(me).HasValue)
+            {
+                r.Note = "waiting for teammates";
+                return false;
+            }
             if (rm.EventSynchronizer._pendingOptionTasks.Exists(t => !t.IsCompleted))
             {
                 r.Note = "event option running";
@@ -383,7 +405,7 @@ public sealed class Scanner
             }
             if (model is FakeMerchant fm && !fm.StartedFight)
             {
-                RoomDecisions.FakeMerchantShop(fm, _shop, _d);
+                RoomDecisions.FakeMerchantShop(fm, seat, _shop, _d);
                 return true;
             }
             if (ev.CustomEventNode == null && ev.Layout != null && !ev.Layout.OptionButtons.Any())
@@ -391,7 +413,7 @@ public sealed class Scanner
                 r.Note = "event loading";
                 return false;
             }
-            return RoomDecisions.Event(model, me, _event, _d);
+            return RoomDecisions.Event(model, context, _event, _d);
         }
         NRestSiteRoom? rest = nrun.RestSiteRoom;
         if (rest != null && run.CurrentRoom is RestSiteRoom)
@@ -407,7 +429,7 @@ public sealed class Scanner
                 r.Note = "rest";
                 return false;
             }
-            if (!RoomDecisions.Rest(run, me, _rest, _d))
+            if (!RoomDecisions.Rest(run, me, seat, _rest, _d))
             {
                 r.Note = "rest";
                 return false;
@@ -443,7 +465,7 @@ public sealed class Scanner
         NMerchantRoom? merchant = nrun.MerchantRoom;
         if (merchant != null && run.CurrentRoom is MerchantRoom)
         {
-            string? wait = RoomDecisions.Shop(me, run, rm.MerchantSynchronizer.GetInventoryFor(me), _shop, _d);
+            string? wait = RoomDecisions.Shop(me, run, rm.MerchantSynchronizer.GetInventoryFor(me), seat, _shop, _d);
             if (wait != null)
             {
                 r.Note = wait;
@@ -454,13 +476,13 @@ public sealed class Scanner
         NTreasureRoom? treasure = nrun.TreasureRoom;
         if (treasure != null && run.CurrentRoom is TreasureRoom troom)
         {
-            return TreasureDecision(rm, treasure, troom, r);
+            return TreasureDecision(rm, treasure, troom, seat, r);
         }
         r.Note = "no decision";
         return false;
     }
 
-    private bool CardRewardDecision(NCardRewardSelectionScreen screen, IOverlayScreen top, ScanResult r)
+    private bool CardRewardDecision(NCardRewardSelectionScreen screen, RunContext context, ScanResult r)
     {
         if (screen._completionSource == null || screen._completionSource.Task.IsCompleted)
         {
@@ -472,7 +494,7 @@ public sealed class Scanner
         {
             foreach (IOverlayScreen o in overlays)
             {
-                if (o is NRewardsScreen rs)
+                if (o is NRewardsScreen rs && ReferenceEquals(rs._rewardsSet.Player, context.LocalPlayer))
                 {
                     foreach (Reward x in rs._rewardsSet.Rewards)
                     {
@@ -489,11 +511,11 @@ public sealed class Scanner
             r.Note = "card reward without its reward";
             return false;
         }
-        RoomDecisions.CardReward(reward, screen._options, screen._extraOptions, _cardReward, _exposed, _d);
+        RoomDecisions.CardReward(reward, screen._options, screen._extraOptions, context.LocalSeat, _cardReward, _exposed, _d);
         return true;
     }
 
-    private bool TreasureDecision(RunManager rm, NTreasureRoom node, TreasureRoom room, ScanResult r)
+    private bool TreasureDecision(RunManager rm, NTreasureRoom node, TreasureRoom room, int seat, ScanResult r)
     {
         IReadOnlyList<RelicModel>? relics = rm.TreasureRoomRelicSynchronizer.CurrentRelics;
         if (node._isRelicCollectionOpen)
@@ -503,17 +525,17 @@ public sealed class Scanner
                 r.Note = "relic picking";
                 return false;
             }
-            RoomDecisions.Treasure(room, TreasurePhase.Relic, relics, false, _treasure, _d);
+            RoomDecisions.Treasure(room, TreasurePhase.Relic, relics, false, seat, _treasure, _d);
             return true;
         }
         if (node._proceedButtonState == NTreasureRoom.ProceedButtonState.Proceed)
         {
-            RoomDecisions.Treasure(room, TreasurePhase.Relic, Array.Empty<RelicModel>(), true, _treasure, _d);
+            RoomDecisions.Treasure(room, TreasurePhase.Relic, Array.Empty<RelicModel>(), true, seat, _treasure, _d);
             return true;
         }
         if (node._chestButton.IsEnabled)
         {
-            RoomDecisions.Treasure(room, TreasurePhase.Chest, Array.Empty<RelicModel>(), false, _treasure, _d);
+            RoomDecisions.Treasure(room, TreasurePhase.Chest, Array.Empty<RelicModel>(), false, seat, _treasure, _d);
             return true;
         }
         r.Note = "chest opening";
