@@ -16,6 +16,8 @@ This fork targets Slay the Spire 2 **v0.114.0**. The host or guest can install i
 - 联机地图在开启 F6 高亮时会绘制到当前幕 Boss 的路线，预览地图时也可沿图滚动查看。可投票时下一站采用模型推荐，其余路段根据房间类型、队伍血量和金币估算。
 - Each game client selects its model independently, including when two clients share one inference server.
 - 每个客户端独立选模，本地双开时可共用一个推理服务。
+- Recommendations for targeted potions and co-op cards identify teammates by name and seat.
+- 药水和团队牌的推荐会标注目标队友的游戏内名称和席位。
 - Press F10 during a co-op run to let the advisor play cards, claim rewards, and vote for rooms for your seat. Enable it separately in each client. Auto-restart and F9 single-action assist are single-player features.
 - 联机对局内按 F10，可让顾问为本机角色出牌、领奖和投路线票。双开时可分别开启。自动重开和 F9 单步辅助用于单人模式。
 - Use the Windows ZIP from this fork or build with the instructions below. Enable one copy of SpireAdvisor and put the matching SpireNet `.pt` checkpoint in the folder opened by F11.

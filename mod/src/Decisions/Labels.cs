@@ -63,7 +63,7 @@ public static class Labels
             case Verb.UsePotion:
             {
                 PotionModel? p = PotionAt(a);
-                return T("喝下 ", "Use ") + (p == null ? "?" : Text(p.Title)) + Target(d, a);
+                return T("使用 ", "Use ") + (p == null ? "?" : Text(p.Title)) + Target(d, a);
             }
             case Verb.DiscardPotion:
             {
@@ -209,9 +209,12 @@ public static class Labels
             return "";
         }
         Creature c = a.Target.Creature;
-        if (c.IsPlayer)
+        if (c.Player is { } player && d.Episode?.Run is { } run)
         {
-            return T(" -> 自己", " -> self");
+            int seat = run.GetPlayerSlotIndex(player);
+            return seat == a.Seat
+                ? T(" -> 自己", " -> self")
+                : T($" -> {c.Name}（队友 {seat + 1}）", $" -> {c.Name} (teammate {seat + 1})");
         }
         string name = c.Name;
         int same = 0, mine = 0;

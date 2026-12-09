@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using SpireAdvisor.Decisions;
@@ -1682,6 +1683,7 @@ public sealed class AdvisorLoop : IDisposable
             x.firstOrder.CompareTo(y.firstOrder));
         List<HudRow> rows = new List<HudRow>();
         List<HudRow> extra = new List<HudRow>();
+        int endTurnAndPotionRows = 0;
         for (int i = 0; i < merged.Count; i++)
         {
             HudRow h = merged[i].row;
@@ -1695,10 +1697,17 @@ public sealed class AdvisorLoop : IDisposable
             {
                 rows.Add(h);
             }
-            else if (_shownKind == DecisionKind.Combat && first < _shownActions.Count
-                     && _shownActions[first].Verb is Verb.EndTurn or Verb.UsePotion)
+            else if (_shownKind == DecisionKind.Combat && first < _shownActions.Count)
             {
-                extra.Add(h);
+                LegalAction action = _shownActions[first];
+                if (action.Verb is Verb.EndTurn or Verb.UsePotion)
+                {
+                    extra.Insert(endTurnAndPotionRows++, h);
+                }
+                else if (multiplayer && !h.Banned && action.Verb == Verb.PlayCard && action.Target.Object is Creature { IsPlayer: true })
+                {
+                    extra.Add(h);
+                }
             }
         }
         string footer = Labels.Chinese

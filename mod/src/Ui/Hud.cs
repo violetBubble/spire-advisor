@@ -455,7 +455,7 @@ public sealed class Hud
         _latency.Text = ms.HasValue ? ms.Value.ToString("0") + " ms" : "";
     }
 
-    /// <summary>The ranked rows, then the extra rows (end turn / potions outside the top N) under a small header.</summary>
+    /// <summary>The ranked rows followed by eligible combat actions outside the top N.</summary>
     public void SetRows(IReadOnlyList<HudRow> rows, IReadOnlyList<HudRow> extra, string extraTitle, string footer)
     {
         int n = 0;
