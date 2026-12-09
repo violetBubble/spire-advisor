@@ -3,7 +3,7 @@
   "name": "SpireAdvisor — Co-op Advisor & Auto-Play",
   "author": "YuuLuo",
   "description": "Real-time AI recommendations, estimated win probability, and optional local auto-play for Slay the Spire 2 v0.114.0. Supports single-player and co-op.",
-  "version": "1.8.0-coop.3",
+  "version": "1.8.0-coop.4",
   "has_pck": false,
   "has_dll": true,
   "dependencies": [],

@@ -398,6 +398,7 @@ public sealed class Highlighter
     private ActMap? _routeMap;
     private MapCoord? _routeFrom;
     private MapPoint? _routeFirst;
+    private MapRoute.PartyStatus _routeParty;
     private IReadOnlyList<MapPoint> _route = Array.Empty<MapPoint>();
     private Vector2[] _routePositions = Array.Empty<Vector2>();
     private readonly float _scale;
@@ -502,18 +503,20 @@ public sealed class Highlighter
 
     public void SetMapRoute(RunState? run, MapPoint? first = null)
     {
-        if (run != null && first != null && !MapRoute.NextPoints(run).Contains(first))
+        MapRoute.PartyStatus party = run == null ? default : MapRoute.PartyStatus.Read(run);
+        if (_routeMap == run?.Map && _routeFrom == run?.CurrentMapCoord && _routeFirst == first && _routeParty == party)
         {
             return;
         }
-        if (_routeMap == run?.Map && _routeFrom == run?.CurrentMapCoord && _routeFirst == first)
+        if (run != null && first != null && !MapRoute.NextPoints(run).Contains(first))
         {
-            return;
+            first = null;
         }
         _routeMap = run?.Map;
         _routeFrom = run?.CurrentMapCoord;
         _routeFirst = first;
-        _route = run == null ? Array.Empty<MapPoint>() : MapRoute.ToActBoss(run, first);
+        _routeParty = party;
+        _route = run == null ? Array.Empty<MapPoint>() : new MapRoute(run, party).ToActBoss(first);
         if (_routePositions.Length != _route.Count)
         {
             _routePositions = new Vector2[_route.Count];
@@ -523,16 +526,14 @@ public sealed class Highlighter
     public void UpdateMapRoute(RunState? run)
     {
         NMapScreen? map = NMapScreen.Instance;
-        if (!Enabled || run == null || map == null || !GodotObject.IsInstanceValid(map)
+        if (run == null || map == null || !GodotObject.IsInstanceValid(map)
             || map._map != run.Map || !map.IsOpen || map.IsTraveling || !map.IsVisibleInTree())
         {
             HideMapRoute();
             return;
         }
-        if (_routeMap != run.Map || _routeFrom != run.CurrentMapCoord)
-        {
-            SetMapRoute(run);
-        }
+        bool sameLocation = _routeMap == run.Map && _routeFrom == run.CurrentMapCoord;
+        SetMapRoute(run, sameLocation ? _routeFirst : null);
         if (_route.Count < 2)
         {
             HideMapRoute();

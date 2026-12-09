@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Godot;
@@ -268,7 +269,7 @@ public sealed class AdvisorLoop : IDisposable
                 RefreshMarks(now);
                 _marks.Update((now - _lastFrameMs) / 1000.0);
             }
-            _marks.UpdateMapRoute(!_settings.Visible && _scanner.Context is { IsMultiplayer: true } context
+            _marks.UpdateMapRoute(_cfg.ShowCoopMapRoute && !_settings.Visible && _scanner.Context is { IsMultiplayer: true } context
                 && RunManager.Instance is { HasRunEnded: false } ? context.Run : null);
             _lastFrameMs = now;
             _settings.Tick(now);
@@ -1413,6 +1414,7 @@ public sealed class AdvisorLoop : IDisposable
         _lastMismatchRf = 0;
         _serverError = "";
         _shownSerial = serial;
+        RankCoopTravel(reply);
         _reply = reply;
         _lastMarked = -1;
         if (_shownState == ScanState.Ask && !_shownMapPeek)
@@ -1421,6 +1423,60 @@ public sealed class AdvisorLoop : IDisposable
         }
         ConnectionStatus(null);
         Render();
+    }
+
+    private void RankCoopTravel(JsonObject reply)
+    {
+        if (AskDecision is not { Kind: DecisionKind.Map, Context: MapContext map, Episode: { IsMultiplayer: true } episode }
+            || reply["actions"] is not JsonArray actions)
+        {
+            return;
+        }
+
+        RunState run = episode.Run;
+        var route = new MapRoute(run, MapRoute.PartyStatus.Read(run));
+        var travel = new List<(int Slot, JsonObject Action, double RouteScore, double ModelLogit)>();
+        for (int i = 0; i < actions.Count; i++)
+        {
+            if (actions[i] is not JsonObject action || action["banned"]?.GetValue<bool>() == true
+                || action["row"] is not JsonValue value || !value.TryGetValue(out int row)
+                || row < 0 || row >= _shownActions.Count || _shownActions[row].Verb != Verb.Travel)
+            {
+                continue;
+            }
+            var point = _shownActions[row].Source.MapPoint;
+            double score = route.Score(point);
+            if (!double.IsFinite(score))
+            {
+                continue;
+            }
+            // Agreement tips similarly rated paths without removing the party's health and supply costs.
+            int votes = 0;
+            for (int seat = 0; seat < map.SeatVotes.Count; seat++)
+            {
+                if (seat != episode.LocalSeat && map.SeatVotes[seat]?.coord == point.coord)
+                {
+                    votes++;
+                }
+            }
+            score += 0.4 * votes / Math.Max(1, run.Players.Count - 1);
+            travel.Add((i, action, score, Num(action["delta_logit"]) ?? 0));
+        }
+        if (travel.Count < 2)
+        {
+            return;
+        }
+
+        double bestLogit = travel.Max(choice => choice.ModelLogit);
+        // Change the order of travel actions and keep the model probabilities and other action slots.
+        JsonNode[] ranked = travel
+            .OrderByDescending(choice => choice.RouteScore + 0.75 * Math.Max(-3, choice.ModelLogit - bestLogit))
+            .Select(choice => choice.Action.DeepClone())
+            .ToArray();
+        for (int i = 0; i < travel.Count; i++)
+        {
+            actions[travel[i].Slot] = ranked[i];
+        }
     }
 
     private void ConnectionStatus(string? busy)
@@ -1657,9 +1713,7 @@ public sealed class AdvisorLoop : IDisposable
             _hud.SetMetrics(pwin, Num(reply["value"]), inCombat ? Num(reply["hp_pred"]) : null, Num(reply["floors_pred"]), latency);
         }
         JsonArray acts = (JsonArray)reply["actions"]!;
-        // Collapse identical actions (e.g. duplicate cards in hand) while STRICTLY preserving the server's
-        // single-action policy order (firstOrder) so HUD Top-1, gold highlight, F9 AssistTop, and F10 AutoPlay
-        // ALWAYS agree on the exact same action.
+        // Collapse equivalent rows, keeping the reply's order so the HUD, highlight and automation agree.
         List<(HudRow row, int count, int first, int firstOrder)> merged = new List<(HudRow, int, int, int)>();
         for (int i = 0; i < acts.Count; i++)
         {
@@ -1759,7 +1813,7 @@ public sealed class AdvisorLoop : IDisposable
             }
         }
         _marks.Set(_shownKind, _shownActions, _shownSelKind, _shownPicked, _shownSelection, ranked, _shownState == ScanState.Auto);
-        if (_shownKind == DecisionKind.Map && LastScan?.IsMultiplayer == true && _marks.Enabled
+        if (_shownKind == DecisionKind.Map && LastScan?.IsMultiplayer == true
             && _scanner.Context?.Run is { } run)
         {
             int row = _shownState == ScanState.Auto
@@ -1802,6 +1856,10 @@ public sealed class AdvisorLoop : IDisposable
         if (d.Context is CardSelectContext sc)
         {
             return floor + (zh ? $" · 已选 {sc.Picked.Count}/{sc.MaxSelect}" : $" · picked {sc.Picked.Count}/{sc.MaxSelect}");
+        }
+        if (d.Kind == DecisionKind.Map && d.Episode?.IsMultiplayer == true)
+        {
+            return floor + (zh ? " · 队伍路线" : " · party route");
         }
         return floor;
     }

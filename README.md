@@ -12,8 +12,10 @@ This fork targets Slay the Spire 2 **v0.114.0**. The host or guest can install i
 
 联机版适配 **v0.114.0**。需要建议的房主或队员安装即可。队友出牌、抽牌或选择选项时，本机仍可查看自己可用的动作建议。HUD 和游戏顶部栏会显示模型估计胜率。
 
-- Open the co-op map with F6 highlighting enabled to see a route to the current act's boss. The route follows the scrollable map. The model recommends the next available room when travel is open. The rest of the route uses visible rooms and party health and gold.
-- 联机地图在开启 F6 高亮时会绘制到当前幕 Boss 的路线，预览地图时也可沿图滚动查看。可投票时下一站采用模型推荐，其余路段根据房间类型、队伍血量和金币估算。
+- The co-op map shows a scrollable route to the act boss by default. Use **Co-op Route** in F11 settings to toggle the route. F6 controls action highlights.
+- 联机地图默认绘制到当前幕 Boss 的路线，预览时也可随地图滚动查看。F11 设置里的「联机路线」单独控制路线显示，F6 控制动作高亮。
+- The next room combines the model's recommendation with the available paths, the party's HP, potions and gold, and teammates' current votes. F10 follows the displayed route recommendation when voting.
+- 下一站会结合模型建议、可走路线、全队的血量、药水和金币以及队友当前投票。F10 投票时采用界面显示的路线建议。
 - Each game client selects its model independently, including when two clients share one inference server.
 - 每个客户端独立选模，本地双开时可共用一个推理服务。
 - Recommendations for targeted potions and co-op cards identify teammates by name and seat.
@@ -183,6 +185,7 @@ Most timing & behavior settings can be adjusted live in-game via **`F11`** (or t
 | `scan_interval_ms` | `100` | Decision-point scan interval in ms |
 | `top_n` | `8` | Max ranked actions shown in HUD |
 | `highlight_key` / `detail_key` / `toggle_key` / `assist_key` / `autoplay_key` / `settings_key` | `F6` / `F7` / `F8` / `F9` / `F10` / `F11` | Hotkeys (Godot `Key` names) |
+| `show_coop_map_route` | `true` | Show the full co-op map route. Toggle it under **Co-op Route** in F11 settings. |
 | `highlight_enabled` / `highlight_top_k` | `true` / `3` | On-screen UI highlight toggle & count |
 | `assist_click_enabled` | `false` | Opt-in gate for `F9` single-step assist click |
 | `autoplay_enabled` | `false` | Start with auto-play enabled (`F10` toggles live) |

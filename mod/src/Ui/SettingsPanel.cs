@@ -254,6 +254,10 @@ public sealed class SettingsPanel
             () => _cfg.HighlightEnabled,
             v => { _cfg.HighlightEnabled = v; NotifyChanged(immediateSave: true); });
 
+        AddTogglePill(toggleRow1, zh ? "联机路线" : "Co-op Route",
+            () => _cfg.ShowCoopMapRoute,
+            v => { _cfg.ShowCoopMapRoute = v; NotifyChanged(immediateSave: true); });
+
         AddTogglePill(toggleRow1, zh ? $"单步辅助 ({cfg.AssistKey})" : $"Assist ({cfg.AssistKey})",
             () => _cfg.AssistClickEnabled,
             v => { _cfg.AssistClickEnabled = v; NotifyChanged(immediateSave: true); });
