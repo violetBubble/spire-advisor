@@ -35,12 +35,19 @@ public static class CombatDecision
     private static readonly HookCache s_hooks = new HookCache();
 
     /// <summary>SpireHost.Driver.Combat/CombatHandler.cs Enumerate: Ready, or the reason input is blocked.</summary>
-    public static NotReady Enumerate(CombatManager cm, RunManager rm, Player player, CombatContext info, Decision d)
+    public static NotReady Enumerate(CombatManager cm, RunContext context, CombatContext info, Decision d)
     {
+        RunManager rm = context.RunManager;
+        Player player = context.LocalPlayer;
         NotReady engine = CombatReadiness.Engine(cm, rm, out CombatState? state);
         if (engine != NotReady.Ready)
         {
-            return engine;
+            bool teammateChoice = (engine is NotReady.QueueNotEmpty or NotReady.ExecutorRunning)
+                && context.IsWaitingForTeammateChoices();
+            if (!teammateChoice)
+            {
+                return engine;
+            }
         }
         if (state == null)
         {

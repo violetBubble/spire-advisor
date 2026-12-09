@@ -442,10 +442,11 @@ public sealed class Hud
 
     public static Color WinColor(double p) => p >= 0.6 ? Good : p >= 0.3 ? Mid : Bad;
 
-    public void SetMetrics(double? pwin, double? value, double? hp, double? floors, double? ms)
+    public void SetMetrics(double? pwin, double? value, double? hp, double? floors, double? ms, bool estimate = false)
     {
         bool zh = SpireAdvisor.Decisions.Labels.Chinese;
-        _win.Text = pwin.HasValue ? (zh ? "胜率 " : "P(win) ") + (pwin.Value * 100).ToString("0.0") + "%" : (zh ? "胜率 —" : "P(win) —");
+        string winLabel = zh ? (estimate ? "估计胜率" : "胜率") : (estimate ? "Est. P(win)" : "P(win)");
+        _win.Text = winLabel + (pwin.HasValue ? " " + (pwin.Value * 100).ToString("0.0") + "%" : " —");
         _win.AddThemeColorOverride("font_color", pwin.HasValue ? WinColor(pwin.Value) : Muted);
         _value.Text = value.HasValue ? "V " + value.Value.ToString("0.000") : "";
         _hp.Visible = hp.HasValue;

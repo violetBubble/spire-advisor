@@ -1,8 +1,10 @@
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Actions;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Rooms;
@@ -61,6 +63,35 @@ public sealed class RunContext
             }
         }
         return -1;
+    }
+
+    /// <summary>A teammate's open choice leaves its action in the queue without executing it.</summary>
+    public bool IsWaitingForTeammateChoices()
+    {
+        ActionExecutor executor = RunManager.ActionExecutor;
+        if (!IsMultiplayer || executor.IsPaused)
+        {
+            return false;
+        }
+        GameAction? running = executor.CurrentlyRunningAction;
+        if (running != null && (running.OwnerId == LocalPlayer.NetId || running.State != GameActionState.GatheringPlayerChoice))
+        {
+            return false;
+        }
+        bool waiting = running != null;
+        foreach (var queue in RunManager.ActionQueueSet._actionQueues)
+        {
+            if (queue.actions.Count == 0)
+            {
+                continue;
+            }
+            if (queue.ownerId == LocalPlayer.NetId || queue.actions[0].State != GameActionState.GatheringPlayerChoice)
+            {
+                return false;
+            }
+            waiting = true;
+        }
+        return waiting;
     }
 
     /// <summary>Public draw-pile position knowledge maintained by read-only Harmony hooks (DrawKnowledgeTracker).</summary>

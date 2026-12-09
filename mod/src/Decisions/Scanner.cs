@@ -58,6 +58,9 @@ public sealed class ScanResult
 
     /// <summary>Auto: a click the real UI needs and the host does not have (it is not counted as a host auto step).</summary>
     public bool UiOnly;
+
+    /// <summary>Map peek: player pressed M to view the map while an uncompleted room/reward UI sits underneath.</summary>
+    public bool MapPeek;
 }
 
 /// <summary>
@@ -99,7 +102,42 @@ public sealed class Scanner
         _result.Decision = _d;
     }
 
-    public RunContext? EnsureRunContext()
+    private static readonly Dictionary<Type, bool> s_modifiesGoldCache = new Dictionary<Type, bool>();
+
+    private static bool RelicModifiesGoldGained(RelicModel relic)
+    {
+        Type t = relic.GetType();
+        if (s_modifiesGoldCache.TryGetValue(t, out bool cached))
+        {
+            return cached;
+        }
+        System.Reflection.MethodInfo? m1 = t.GetMethod(nameof(AbstractModel.ModifyGoldGained));
+        System.Reflection.MethodInfo? m2 = t.GetMethod(nameof(AbstractModel.AfterGoldGained));
+        bool modifies = (m1 != null && m1.DeclaringType != typeof(AbstractModel) && m1.DeclaringType != typeof(RelicModel))
+            || (m2 != null && m2.DeclaringType != typeof(AbstractModel) && m2.DeclaringType != typeof(RelicModel));
+        s_modifiesGoldCache[t] = modifies;
+        return modifies;
+    }
+
+    private bool DeferAutoGoldFor(Decision d)
+    {
+        if (!_frames.Encoder.Options.UseBowlerHatOrderFix || d.Kind != DecisionKind.Reward)
+        {
+            return false;
+        }
+        List<LegalAction> actions = d.Actions;
+        for (int i = 0; i < actions.Count; i++)
+        {
+            GameRef src = actions[i].Source;
+            if (src.Kind == RefKind.Reward && src.Reward is RelicReward rr && rr.Relic != null && RelicModifiesGoldGained(rr.Relic))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public RunContext? EnsureRunContext(bool fromHook = false)
     {
         RunManager? manager = RunManager.Instance;
         RunState? run = manager?.DebugOnlyGetState();
@@ -110,8 +148,13 @@ public sealed class Scanner
             if (Context != null)
             {
                 _selection = null;
-                SelectionCapture.Clear();
                 Context = null;
+                SelectionCapture.PruneForRun(null);
+                AsyncActivityTracker.Clear();
+                if (!fromHook)
+                {
+                    DrawKnowledgeTracker.ResetTransientState();
+                }
             }
             return null;
         }
@@ -121,7 +164,12 @@ public sealed class Scanner
             Context = new RunContext(run, Counters, seat, multiplayer);
             Episode++;
             _selection = null;
-            DrawKnowledgeTracker.ResetTransientState();
+            SelectionCapture.PruneForRun(run);
+            AsyncActivityTracker.Clear();
+            if (!fromHook)
+            {
+                DrawKnowledgeTracker.ResetTransientState();
+            }
         }
         return Context;
     }
@@ -132,6 +180,7 @@ public sealed class Scanner
         r.AutoIndex = -1;
         r.Selection = null;
         r.UiOnly = false;
+        r.MapPeek = false;
         r.Note = "";
         r.IsMultiplayer = RunContext.IsMultiplayerSession;
         RunManager rm = RunManager.Instance;
@@ -225,13 +274,16 @@ public sealed class Scanner
             r.Note = "no legal action";
             return r;
         }
-        for (int i = 0; i < d.Actions.Count; i++)
+        if (!DeferAutoGoldFor(d))
         {
-            if ((d.Actions[i].Flags & ActionFlags.AutoGold) != 0)
+            for (int i = 0; i < d.Actions.Count; i++)
             {
-                r.State = ScanState.Auto;
-                r.AutoIndex = i;
-                return r;
+                if ((d.Actions[i].Flags & ActionFlags.AutoGold) != 0)
+                {
+                    r.State = ScanState.Auto;
+                    r.AutoIndex = i;
+                    return r;
+                }
             }
         }
         if (d.Actions.Count == 1)
@@ -247,9 +299,11 @@ public sealed class Scanner
         return r;
     }
 
-    private static bool Quiet(RunManager rm)
+    private static bool Quiet(RunContext context)
     {
-        return !rm.ActionExecutor.IsRunning && rm.ActionExecutor.CurrentlyRunningAction == null && rm.ActionQueueSet.IsEmpty;
+        RunManager rm = context.RunManager;
+        return (!rm.ActionExecutor.IsRunning && rm.ActionExecutor.CurrentlyRunningAction == null && rm.ActionQueueSet.IsEmpty)
+            || context.IsWaitingForTeammateChoices();
     }
 
     private bool BuildDecision(RunContext context, ScanResult r)
@@ -292,10 +346,15 @@ public sealed class Scanner
             case NCardRewardSelectionScreen crs:
                 return CardRewardDecision(crs, context, r);
             case NChooseABundleSelectionScreen bs:
+                if (bs._completionSource == null || bs._completionSource.Task.IsCompleted || !Quiet(context))
+                {
+                    r.Note = "bundle";
+                    return false;
+                }
                 RoomDecisions.Bundle(me, bs._bundles, bs._canSkip, seat, _bundle, _d);
                 return true;
             case NCrystalSphereScreen cs when cs._entity.DivinationCount > 0:
-                if (!Quiet(rm))
+                if (!Quiet(context))
                 {
                     r.Note = "crystal sphere";
                     return false;
@@ -304,20 +363,16 @@ public sealed class Scanner
                 return true;
         }
 
-        // the map (it opens on top of a finished terminal reward screen)
+        // the map (it opens on top of a finished terminal reward screen, or when player presses M to peek)
         NMapScreen? map = NMapScreen.Instance;
         if (map != null && map.IsOpen && map.IsTravelEnabled)
         {
-            if (context.IsMultiplayer && (context.SeatStatusBits(seat) & (int)SeatStatus.VotedMap) != 0)
-            {
-                r.Note = "waiting for teammates";
-                return false;
-            }
-            if (!Quiet(rm))
+            if (!Quiet(context))
             {
                 r.Note = "busy";
                 return false;
             }
+            r.MapPeek = top is NRewardsScreen mapRw && !rm.RewardsSetSynchronizer.IsRewardsSetCompleted(mapRw._rewardsSet);
             return RoomDecisions.Map(context, _map, _d);
         }
 
@@ -335,7 +390,7 @@ public sealed class Scanner
                 return false;
             }
             bool completed = rm.RewardsSetSynchronizer.IsRewardsSetCompleted(set);
-            if ((completed && !rw._isTerminal) || !Quiet(rm))
+            if ((completed && !rw._isTerminal) || !Quiet(context) || AsyncActivityTracker.HasPendingRewardInSet(set))
             {
                 r.Note = "rewards";
                 return false;
@@ -366,7 +421,7 @@ public sealed class Scanner
         CombatManager cm = CombatManager.Instance;
         if (cm.IsInProgress)
         {
-            NotReady why = CombatDecision.Enumerate(cm, rm, me, _combat, _d.Reset(DecisionKind.Combat, null, actingSeat: seat, context: _combat));
+            NotReady why = CombatDecision.Enumerate(cm, context, _combat, _d.Reset(DecisionKind.Combat, null, actingSeat: seat, context: _combat));
             if (why != NotReady.Ready)
             {
                 r.Note = why.ToString();
@@ -382,7 +437,7 @@ public sealed class Scanner
         }
 
         // P3: the room
-        if (!Quiet(rm))
+        if (!Quiet(context))
         {
             r.Note = "busy";
             return false;
@@ -398,13 +453,20 @@ public sealed class Scanner
                 r.Note = "waiting for teammates";
                 return false;
             }
-            if (rm.EventSynchronizer._pendingOptionTasks.Exists(t => !t.IsCompleted))
+            if (rm.EventSynchronizer._pendingOptionTasks.Exists(t => !t.IsCompleted)
+                && (!context.IsMultiplayer || rm.EventSynchronizer.IsShared
+                    || ev.Layout?.OptionButtons.Any(b => GodotObject.IsInstanceValid(b) && b.IsVisibleInTree() && b.IsEnabled) != true))
             {
                 r.Note = "event option running";
                 return false;
             }
             if (model is FakeMerchant fm && !fm.StartedFight)
             {
+                if (fm.Inventory == null || fm.Inventory._purchaseInFlight)
+                {
+                    r.Note = "fake merchant";
+                    return false;
+                }
                 RoomDecisions.FakeMerchantShop(fm, seat, _shop, _d);
                 return true;
             }
@@ -476,7 +538,7 @@ public sealed class Scanner
         NTreasureRoom? treasure = nrun.TreasureRoom;
         if (treasure != null && run.CurrentRoom is TreasureRoom troom)
         {
-            return TreasureDecision(rm, treasure, troom, seat, r);
+            return TreasureDecision(context, treasure, troom, r);
         }
         r.Note = "no decision";
         return false;
@@ -515,9 +577,10 @@ public sealed class Scanner
         return true;
     }
 
-    private bool TreasureDecision(RunManager rm, NTreasureRoom node, TreasureRoom room, int seat, ScanResult r)
+    private bool TreasureDecision(RunContext context, NTreasureRoom node, TreasureRoom room, ScanResult r)
     {
-        IReadOnlyList<RelicModel>? relics = rm.TreasureRoomRelicSynchronizer.CurrentRelics;
+        int seat = context.LocalSeat;
+        IReadOnlyList<RelicModel>? relics = context.RunManager.TreasureRoomRelicSynchronizer.CurrentRelics;
         if (node._isRelicCollectionOpen)
         {
             if (relics == null || relics.Count == 0)
@@ -530,6 +593,11 @@ public sealed class Scanner
         }
         if (node._proceedButtonState == NTreasureRoom.ProceedButtonState.Proceed)
         {
+            if (AsyncActivityTracker.HasPendingRelicObtain(context.IsMultiplayer ? context.LocalPlayer : null))
+            {
+                r.Note = "relic obtain";
+                return false;
+            }
             RoomDecisions.Treasure(room, TreasurePhase.Relic, Array.Empty<RelicModel>(), true, seat, _treasure, _d);
             return true;
         }
