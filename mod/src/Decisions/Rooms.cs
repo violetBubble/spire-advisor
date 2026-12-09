@@ -42,9 +42,9 @@ public static class CombatDecision
         NotReady engine = CombatReadiness.Engine(cm, rm, out CombatState? state);
         if (engine != NotReady.Ready)
         {
-            bool teammateChoice = (engine is NotReady.QueueNotEmpty or NotReady.ExecutorRunning)
-                && context.IsWaitingForTeammateChoices();
-            if (!teammateChoice)
+            bool teammateAction = (engine is NotReady.QueueNotEmpty or NotReady.ExecutorRunning)
+                && context.HasTeammateActionsOnly();
+            if (!teammateAction)
             {
                 return engine;
             }
@@ -258,38 +258,7 @@ public static class RoomDecisions
         {
             return false;
         }
-        IReadOnlyList<MapCoord> visited = run.VisitedMapCoords;
-        if (visited.Count == 0)
-        {
-            travelable.Add(map.StartingMapPoint);
-        }
-        else
-        {
-            MapCoord last = visited[visited.Count - 1];
-            if (map.SecondBossMapPoint != null && last == map.BossMapPoint.coord)
-            {
-                travelable.Add(map.SecondBossMapPoint);
-            }
-            else if (last.row == map.GetRowCount() - 1)
-            {
-                travelable.Add(map.BossMapPoint);
-            }
-            else
-            {
-                MapPoint? point = map.GetPoint(last);
-                if (point == null)
-                {
-                    travelable.Add(map.StartingMapPoint);
-                }
-                else
-                {
-                    foreach (MapPoint next in MapTravel.GetTravelablePointsFrom(run, point))
-                    {
-                        travelable.Add(next);
-                    }
-                }
-            }
-        }
+        travelable.AddRange(MapRoute.NextPoints(run));
         if (travelable.Count == 0)
         {
             return false;
@@ -583,7 +552,8 @@ public static class RoomDecisions
     }
 
     /// <summary>SpireHost.Driver.Rooms/Treasure.cs TreasureHandler.Step for the local screen.</summary>
-    public static void Treasure(TreasureRoom room, TreasurePhase page, IReadOnlyList<RelicModel> relics, bool finished, int seat, TreasureContext context, Decision d)
+    public static void Treasure(TreasureRoom room, TreasurePhase page, IReadOnlyList<RelicModel> relics, bool finished,
+        int seat, TreasureContext context, Decision d, bool allowSkip = true)
     {
         context.Room = room;
         context.Finished = finished;
@@ -604,7 +574,10 @@ public static class RoomDecisions
         {
             d.Add(Verb.ChooseOption, seat, GameRef.OfTreasureRelic(relics[i], i));
         }
-        d.Add(Verb.Skip, seat);
+        if (allowSkip)
+        {
+            d.Add(Verb.Skip, seat);
+        }
     }
 
     /// <summary>

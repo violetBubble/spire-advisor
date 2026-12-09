@@ -1408,7 +1408,7 @@ class GameTrackers:
 
 
 class AdvisorEngine:
-    """Stateful inference engine shared across TCP client threads (guarded by one RLock)."""
+    """A client's model selection and inference history, guarded by an RLock."""
 
     def __init__(
         self,
@@ -1499,7 +1499,7 @@ class AdvisorEngine:
         allow_auto_switch: bool = False,
         selection_mode: Literal["auto", "manual"] | None = None,
     ) -> "AdvisorEngine":
-        """Construct an engine directly from an in-memory LoadedModel (used by automated tests)."""
+        """Construct an engine directly from an in-memory LoadedModel."""
         inst = cls.__new__(cls)
         inst.lock = threading.RLock()
         inst.device_spec = str(model.device)
@@ -1541,6 +1541,23 @@ class AdvisorEngine:
         inst.ux_guard = UXGuard(model.vocab, schema_mod)
         inst.games = {}
         return inst
+
+    def new_session(self) -> "AdvisorEngine":
+        """Start from the server's default model with independent selection and history."""
+        session = self.from_loaded_model(
+            self.model,
+            ux_guard=self.ux_guard_enabled,
+            models_dir=self.models_dir,
+            extra_models_dirs=self.extra_models_dirs,
+            char_ckpts=self.char_ckpts,
+            dread_char_ckpts=self.dread_char_ckpts,
+            selection_mode=self.selection_mode,
+        )
+        session.device_spec = self.device_spec
+        session.vocab_dir = self.vocab_dir
+        # The default model shares a score-capture hook and can be moved to CPU on fallback.
+        session.lock = self.lock
+        return session
 
     def _search_dirs(self) -> list[Path]:
         dirs: list[Path] = []

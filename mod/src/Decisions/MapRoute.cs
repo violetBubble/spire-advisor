@@ -8,8 +8,28 @@ namespace SpireAdvisor.Decisions;
 
 internal static class MapRoute
 {
-    /// <summary>Continue the model's chosen next room through the visible map to the end of the act.</summary>
-    public static IReadOnlyList<MapPoint> ToActBoss(RunState run, MapPoint first)
+    public static IEnumerable<MapPoint> NextPoints(RunState run)
+    {
+        ActMap map = run.Map;
+        if (run.CurrentMapCoord is not { } current)
+        {
+            return new[] { map.StartingMapPoint };
+        }
+        if (map.SecondBossMapPoint is { } secondBoss && current == map.BossMapPoint.coord)
+        {
+            return new[] { secondBoss };
+        }
+        if (current.row == map.GetRowCount() - 1)
+        {
+            return new[] { map.BossMapPoint };
+        }
+        return map.GetPoint(current) is { } point
+            ? MapTravel.GetTravelablePointsFrom(run, point)
+            : new[] { map.StartingMapPoint };
+    }
+
+    /// <summary>Plan to the end of the act, starting with the model's choice when available.</summary>
+    public static IReadOnlyList<MapPoint> ToActBoss(RunState run, MapPoint? first)
     {
         ActMap map = run.Map;
         MapPoint boss = map.BossMapPoint;
@@ -60,7 +80,12 @@ internal static class MapRoute
             return score;
         }
 
-        if (!double.IsFinite(Score(first)))
+        first ??= NextPoints(run)
+            .Where(point => double.IsFinite(Score(point)))
+            .OrderByDescending(Score)
+            .ThenBy(point => point.coord.col)
+            .FirstOrDefault();
+        if (first == null || !double.IsFinite(Score(first)))
         {
             return Array.Empty<MapPoint>();
         }

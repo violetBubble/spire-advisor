@@ -65,8 +65,8 @@ public sealed class RunContext
         return -1;
     }
 
-    /// <summary>A teammate's open choice leaves its action in the queue without executing it.</summary>
-    public bool IsWaitingForTeammateChoices()
+    /// <summary>Whether only teammates have work in the action executor and queues.</summary>
+    public bool HasTeammateActionsOnly(bool choicesOnly = false)
     {
         ActionExecutor executor = RunManager.ActionExecutor;
         if (!IsMultiplayer || executor.IsPaused)
@@ -74,24 +74,46 @@ public sealed class RunContext
             return false;
         }
         GameAction? running = executor.CurrentlyRunningAction;
-        if (running != null && (running.OwnerId == LocalPlayer.NetId || running.State != GameActionState.GatheringPlayerChoice))
+        if (running != null && !IsTeammateAction(running, choicesOnly))
         {
             return false;
         }
-        bool waiting = running != null;
+        bool hasActions = running != null;
         foreach (var queue in RunManager.ActionQueueSet._actionQueues)
         {
             if (queue.actions.Count == 0)
             {
                 continue;
             }
-            if (queue.ownerId == LocalPlayer.NetId || queue.actions[0].State != GameActionState.GatheringPlayerChoice)
+            if (queue.ownerId == LocalPlayer.NetId || !IsTeammateAction(queue.actions[0], choicesOnly))
             {
                 return false;
             }
-            waiting = true;
+            hasActions = true;
         }
-        return waiting;
+        return hasActions;
+    }
+
+    private bool IsTeammateAction(GameAction action, bool choicesOnly)
+    {
+        if (action.OwnerId == LocalPlayer.NetId || (choicesOnly && action.State != GameActionState.GatheringPlayerChoice))
+        {
+            return false;
+        }
+        foreach (Player player in Run.Players)
+        {
+            if (player.NetId == action.OwnerId)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public bool HasCurrentMapVote()
+    {
+        MapSelectionSynchronizer map = RunManager.MapSelectionSynchronizer;
+        return map.GetVote(LocalPlayer)?.mapGenerationCount == map.MapGenerationCount;
     }
 
     /// <summary>Public draw-pile position knowledge maintained by read-only Harmony hooks (DrawKnowledgeTracker).</summary>

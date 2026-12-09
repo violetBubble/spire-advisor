@@ -76,7 +76,7 @@ class AdvisorRequestHandler(socketserver.BaseRequestHandler):
         addr = self.client_address
         peer = f"[{addr[0]}]:{addr[1]}" if ":" in str(addr[0]) else f"{addr[0]}:{addr[1]}"
         srv: AdvisorTCPServer = self.server  # type: ignore[assignment]
-        engine: AdvisorEngine = srv.engine
+        engine: AdvisorEngine | None = None
         log.info("client connected: %s", peer)
         try:
             while True:
@@ -96,12 +96,15 @@ class AdvisorRequestHandler(socketserver.BaseRequestHandler):
                 try:
                     header, frame_bytes = decode_request(raw)
                     req_id = header.get("id")
+                    if engine is None:
+                        with srv.engine.lock:
+                            engine = srv.engine.new_session()
                     resp = engine.handle_request(header, frame_bytes)
                 except Exception as e:
                     log.warning("%s: request error: %s: %s", peer, type(e).__name__, e)
                     resp = {"ok": False, "error": f"{type(e).__name__}: {e}"}
                     try:
-                        resp["reset_flags"] = int(engine.model.reset_flags)
+                        resp["reset_flags"] = int((engine or srv.engine).model.reset_flags)
                     except Exception:
                         pass
                     if isinstance(req_id, int) and not isinstance(req_id, bool):

@@ -303,7 +303,7 @@ public sealed class Scanner
     {
         RunManager rm = context.RunManager;
         return (!rm.ActionExecutor.IsRunning && rm.ActionExecutor.CurrentlyRunningAction == null && rm.ActionQueueSet.IsEmpty)
-            || context.IsWaitingForTeammateChoices();
+            || context.HasTeammateActionsOnly(choicesOnly: true);
     }
 
     private bool BuildDecision(RunContext context, ScanResult r)
@@ -365,6 +365,11 @@ public sealed class Scanner
 
         // the map (it opens on top of a finished terminal reward screen, or when player presses M to peek)
         NMapScreen? map = NMapScreen.Instance;
+        if (context.IsMultiplayer && map?.IsOpen == true && !map.IsTravelEnabled)
+        {
+            r.Note = "map preview";
+            return false;
+        }
         if (map != null && map.IsOpen && map.IsTravelEnabled)
         {
             if (!Quiet(context))
@@ -588,7 +593,13 @@ public sealed class Scanner
                 r.Note = "relic picking";
                 return false;
             }
-            RoomDecisions.Treasure(room, TreasurePhase.Relic, relics, false, seat, _treasure, _d);
+            if (context.IsMultiplayer
+                && context.RunManager.TreasureRoomRelicSynchronizer.GetPlayerVote(context.LocalPlayer)?.voteReceived == true)
+            {
+                r.Note = "waiting for teammates";
+                return false;
+            }
+            RoomDecisions.Treasure(room, TreasurePhase.Relic, relics, false, seat, _treasure, _d, allowSkip: !context.IsMultiplayer);
             return true;
         }
         if (node._proceedButtonState == NTreasureRoom.ProceedButtonState.Proceed)

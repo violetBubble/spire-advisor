@@ -6,16 +6,18 @@
 
 ---
 
-## Co-op Advisor / 联机只读顾问
+## Co-op Advisor / 联机顾问
 
-This fork targets Slay the Spire 2 **v0.114.0**. The host or guest can install it independently. The advisor shows the local player's recommendations while teammates have a choice open and keeps the model's estimated win probability in the HUD and top bar.
+This fork targets Slay the Spire 2 **v0.114.0**. The host or guest can install it independently. The advisor keeps showing the local player's available recommendations while teammates play cards, draw, or make choices. The HUD and top bar show the model's estimated win probability.
 
-联机版适配 **v0.114.0**。需要建议的房主或队员安装即可。队友正在选牌或选项时，本机仍可看到自己的建议。HUD 和游戏顶部栏会显示模型估计胜率。
+联机版适配 **v0.114.0**。需要建议的房主或队员安装即可。队友出牌、抽牌或选择选项时，本机仍可查看自己可用的动作建议。HUD 和游戏顶部栏会显示模型估计胜率。
 
-- On the co-op map, F6 highlights the recommended route to the current act's boss. The model chooses the next room. The remaining path uses visible rooms and party health and gold.
-- 联机打开地图时，F6 高亮会将路线画到当前幕的 Boss。下一站沿用模型推荐，后续路线按可见房间、队伍血量和金币估算。
-- F9 assist and F10 auto-play are available in single-player.
-- F9 单步辅助和 F10 自动爬塔用于单人模式。
+- Open the co-op map with F6 highlighting enabled to see a route to the current act's boss. The route follows the scrollable map. The model recommends the next available room when travel is open. The rest of the route uses visible rooms and party health and gold.
+- 联机地图在开启 F6 高亮时会绘制到当前幕 Boss 的路线，预览地图时也可沿图滚动查看。可投票时下一站采用模型推荐，其余路段根据房间类型、队伍血量和金币估算。
+- Each game client selects its model independently, including when two clients share one inference server.
+- 每个客户端独立选模，本地双开时可共用一个推理服务。
+- Press F10 during a co-op run to let the advisor play cards, claim rewards, and vote for rooms for your seat. Enable it separately in each client. Auto-restart and F9 single-action assist are single-player features.
+- 联机对局内按 F10，可让顾问为本机角色出牌、领奖和投路线票。双开时可分别开启。自动重开和 F9 单步辅助用于单人模式。
 - Use the Windows ZIP from this fork or build with the instructions below. Enable one copy of SpireAdvisor and put the matching SpireNet `.pt` checkpoint in the folder opened by F11.
 - 使用 fork 的 Windows 安装包，或按下文从源码构建。启用一份 SpireAdvisor，在 F11 打开的模型目录放入对应角色的 SpireNet `.pt` 权重。
 

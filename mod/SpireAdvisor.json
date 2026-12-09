@@ -1,9 +1,9 @@
 {
   "id": "SpireAdvisor",
-  "name": "SpireAdvisor — Co-op Advisor & Solo Auto-Play",
+  "name": "SpireAdvisor — Co-op Advisor & Auto-Play",
   "author": "YuuLuo",
-  "description": "Real-time AI recommendations and estimated win probability for Slay the Spire 2 v0.114.0. Co-op uses a read-only advisor for the local seat. Single-player also supports opt-in assist and auto-play.",
-  "version": "1.8.0-coop.1",
+  "description": "Real-time AI recommendations, estimated win probability, and optional local auto-play for Slay the Spire 2 v0.114.0. Supports single-player and co-op.",
+  "version": "1.8.0-coop.2",
   "has_pck": false,
   "has_dll": true,
   "dependencies": [],

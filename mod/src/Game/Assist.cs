@@ -53,16 +53,30 @@ public static class Assist
 
     public static long Applied, Failed;
 
-    public static void Apply(Decision d, int index)
+    public static void Apply(Decision d, int index) => TryApply(d, index);
+
+    internal static bool TryApply(Decision d, int index, bool allowCoop = false)
     {
-        if (Running || RunContext.IsMultiplayerSession || d.Episode?.IsMultiplayer == true)
+        if (Running || index < 0 || index >= d.Actions.Count)
         {
-            return;
+            return false;
         }
         LegalAction a = d.Actions[index];
+        if (RunContext.IsMultiplayerSession || d.Episode?.IsMultiplayer == true)
+        {
+            RunManager rm = RunManager.Instance;
+            if (!allowCoop || d.Episode is not { IsMultiplayer: true } run || !rm.IsInProgress || rm.HasRunEnded
+                || rm.IsPaused || rm.IsChangingRooms || !ReferenceEquals(rm.DebugOnlyGetState(), run.Run)
+                || a.Seat != run.LocalSeat || d.ActingSeat != run.LocalSeat
+                || RunContext.FindLocalSeat(run.Run, isMultiplayer: true) != run.LocalSeat)
+            {
+                return false;
+            }
+        }
         string label = Labels.Of(d, index);
         Running = true;
         _ = Run(d.Kind, a, d.Context, label);
+        return true;
     }
 
     private static async Task Run(DecisionKind kind, LegalAction a, object? context, string label)
@@ -407,7 +421,7 @@ public static class Assist
             case Verb.EndTurn:
             {
                 NEndTurnButton? b = NCombatRoom.Instance?.Ui?.EndTurnButton;
-                if (b == null)
+                if (b == null || !GodotObject.IsInstanceValid(b) || !b.CanTurnBeEnded)
                 {
                     return false;
                 }
@@ -418,8 +432,8 @@ public static class Assist
             {
                 NMapScreen? map = NMapScreen.Instance;
                 MapPoint mp = a.Source.MapPoint;
-                NMapPoint? node = map == null ? null : FindAll<NMapPoint>(map).FirstOrDefault(p => p.Point == mp && p.IsEnabled);
-                if (node == null)
+                if (map == null || !GodotObject.IsInstanceValid(map) || !map.IsOpen || !map.IsTravelEnabled || map.IsTraveling
+                    || !map._mapPointDictionary.TryGetValue(mp.coord, out NMapPoint? node) || node.Point != mp || !Clickable(node))
                 {
                     return false;
                 }

@@ -25,6 +25,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Rewards;
+using MegaCrit.Sts2.Core.Runs;
 using SpireAdvisor.Decisions;
 using SpireAdvisor.Game;
 using SpireHost.Driver;
@@ -393,9 +394,10 @@ public sealed class Highlighter
     private readonly CanvasLayer _layer;
     private readonly List<Mark> _marks = new List<Mark>();
     private readonly List<UiTarget> _tmp = new List<UiTarget>(4);
-    private readonly Control _routeClip;
-    private readonly Line2D _routeLine;
+    private Line2D? _routeLine;
     private ActMap? _routeMap;
+    private MapCoord? _routeFrom;
+    private MapPoint? _routeFirst;
     private IReadOnlyList<MapPoint> _route = Array.Empty<MapPoint>();
     private Vector2[] _routePositions = Array.Empty<Vector2>();
     private readonly float _scale;
@@ -409,10 +411,6 @@ public sealed class Highlighter
         _scale = scale;
         _layer = new CanvasLayer { Layer = 89, Name = "SpireAdvisorHighlights" };
         parent.AddChild(_layer);
-        _routeClip = new Control { MouseFilter = Control.MouseFilterEnum.Ignore, ClipContents = true, Visible = false };
-        _routeLine = new Line2D { DefaultColor = new Color(Hud.Gold, 0.78f), Width = Math.Max(2, 4 * scale), Antialiased = true };
-        _routeClip.AddChild(_routeLine);
-        _layer.AddChild(_routeClip);
     }
 
     /// <summary>For the coverage check of the test driver: the recommended action resolved to a game node, and a mark of it is on screen.</summary>
@@ -436,12 +434,6 @@ public sealed class Highlighter
 
     public void Clear()
     {
-        ClearActionMarks();
-        SetMapRoute(null, Array.Empty<MapPoint>());
-    }
-
-    private void ClearActionMarks()
-    {
         for (int i = 0; i < _used; i++)
         {
             _marks[i].Node = null;
@@ -455,7 +447,7 @@ public sealed class Highlighter
     public void Set(DecisionKind kind, IReadOnlyList<LegalAction> actions, CardSelectKind selKind, IReadOnlyCollection<CardModel> picked, CardSelectBuilder? selection,
         IReadOnlyList<(int row, double prob)> ranked, bool auto)
     {
-        ClearActionMarks();
+        Clear();
         if (!Enabled)
         {
             return;
@@ -508,52 +500,76 @@ public sealed class Highlighter
         Update(0);
     }
 
-    public void SetMapRoute(ActMap? map, IReadOnlyList<MapPoint> route)
+    public void SetMapRoute(RunState? run, MapPoint? first = null)
     {
-        _routeMap = map;
-        _route = route;
-        if (_routePositions.Length != route.Count)
+        if (run != null && first != null && !MapRoute.NextPoints(run).Contains(first))
         {
-            _routePositions = new Vector2[route.Count];
+            return;
         }
-        UpdateMapRoute();
+        if (_routeMap == run?.Map && _routeFrom == run?.CurrentMapCoord && _routeFirst == first)
+        {
+            return;
+        }
+        _routeMap = run?.Map;
+        _routeFrom = run?.CurrentMapCoord;
+        _routeFirst = first;
+        _route = run == null ? Array.Empty<MapPoint>() : MapRoute.ToActBoss(run, first);
+        if (_routePositions.Length != _route.Count)
+        {
+            _routePositions = new Vector2[_route.Count];
+        }
     }
 
-    private void UpdateMapRoute()
+    public void UpdateMapRoute(RunState? run)
     {
-        if (!Enabled || _route.Count < 2)
-        {
-            _routeClip.Hide();
-            return;
-        }
         NMapScreen? map = NMapScreen.Instance;
-        if (map == null || !GodotObject.IsInstanceValid(map)
-            || map._map != _routeMap || !map.IsOpen || map.IsTraveling || !map.IsVisibleInTree())
+        if (!Enabled || run == null || map == null || !GodotObject.IsInstanceValid(map)
+            || map._map != run.Map || !map.IsOpen || map.IsTraveling || !map.IsVisibleInTree())
         {
-            _routeClip.Hide();
+            HideMapRoute();
+            return;
+        }
+        if (_routeMap != run.Map || _routeFrom != run.CurrentMapCoord)
+        {
+            SetMapRoute(run);
+        }
+        if (_route.Count < 2)
+        {
+            HideMapRoute();
             return;
         }
 
-        Rect2 viewport = map.GetViewportRect();
-        var topBar = NRun.Instance?.GlobalUi?.TopBar;
-        float top = topBar != null && GodotObject.IsInstanceValid(topBar) && topBar.IsVisibleInTree()
-            ? Math.Max(viewport.Position.Y, ScreenRect(topBar).End.Y)
-            : viewport.Position.Y;
-        Vector2 origin = new Vector2(viewport.Position.X, top);
-        _routeClip.Position = origin;
-        _routeClip.Size = new Vector2(viewport.Size.X, Math.Max(0, viewport.End.Y - top));
+        Control container = map._mapContainer;
+        if (!GodotObject.IsInstanceValid(_routeLine) || _routeLine!.GetParent() != container)
+        {
+            if (GodotObject.IsInstanceValid(_routeLine))
+            {
+                _routeLine!.QueueFree();
+            }
+            _routeLine = new Line2D
+            {
+                Name = "SpireAdvisorRoute",
+                DefaultColor = new Color(Hud.Gold, 0.9f),
+                Width = Math.Max(4, 6 * _scale),
+                JointMode = Line2D.LineJointMode.Round,
+                Antialiased = true,
+            };
+            // Use the scrolling map's own coordinates, above native paths and below its room icons.
+            container.AddChild(_routeLine);
+            container.MoveChild(_routeLine, map._pathsContainer.GetIndex() + 1);
+        }
 
+        Transform2D toMap = container.GetGlobalTransformWithCanvas().AffineInverse();
         bool moved = _routeLine.GetPointCount() != _route.Count;
         for (int i = 0; i < _route.Count; i++)
         {
             if (!map._mapPointDictionary.TryGetValue(_route[i].coord, out NMapPoint? node)
                 || !GodotObject.IsInstanceValid(node) || !node.IsVisibleInTree())
             {
-                _routeLine.ClearPoints();
-                _routeClip.Hide();
+                HideMapRoute();
                 return;
             }
-            Vector2 position = ScreenRect(node).GetCenter() - origin;
+            Vector2 position = toMap * (node.GetGlobalTransformWithCanvas() * node.PivotOffset);
             moved |= _routePositions[i] != position;
             _routePositions[i] = position;
         }
@@ -561,7 +577,15 @@ public sealed class Highlighter
         {
             _routeLine.Points = _routePositions;
         }
-        _routeClip.Show();
+        _routeLine.Show();
+    }
+
+    private void HideMapRoute()
+    {
+        if (GodotObject.IsInstanceValid(_routeLine))
+        {
+            _routeLine!.Hide();
+        }
     }
 
     private Mark Next()
@@ -596,7 +620,6 @@ public sealed class Highlighter
     public void Update(double delta)
     {
         _t += delta;
-        UpdateMapRoute();
         float pulse = 0.65f + 0.35f * (float)Math.Sin(_t * 5.0);
         for (int i = 0; i < _used; i++)
         {

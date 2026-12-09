@@ -37,13 +37,19 @@ namespace SpireAdvisor.Game;
 public sealed class AutoPlay
 {
     private bool _enabled;
+    private RunState? _enabledCoopRun;
+
+    private static RunState? ActiveCoopRun => RunManager.Instance is { IsInProgress: true, HasRunEnded: false } manager
+        && manager.DebugOnlyGetState() is { } run && RunContext.FindLocalSeat(run, isMultiplayer: true) >= 0
+        ? run : null;
+
     internal static bool AutomationAllowed
     {
         get
         {
             if (RunContext.IsMultiplayerSession)
             {
-                return false;
+                return ActiveCoopRun != null;
             }
             var stack = NGame.Instance?.MainMenu?.SubmenuStack;
             return stack == null || !stack._submenus.Any(screen =>
@@ -53,8 +59,20 @@ public sealed class AutoPlay
 
     public bool Enabled
     {
-        get => _enabled && AutomationAllowed;
-        set => _enabled = value && AutomationAllowed;
+        get => RunContext.IsMultiplayerSession
+            ? _enabledCoopRun != null && ReferenceEquals(_enabledCoopRun, ActiveCoopRun)
+            : _enabled && AutomationAllowed;
+        set
+        {
+            if (RunContext.IsMultiplayerSession)
+            {
+                _enabledCoopRun = value ? ActiveCoopRun : null;
+            }
+            else
+            {
+                _enabled = value && AutomationAllowed;
+            }
+        }
     }
     public bool AutoRestart { get; set; }
     public string RestartGameMode { get; set; } = "AUTO";
@@ -176,19 +194,27 @@ public sealed class AutoPlay
     public void Tick(AdvisorLoop loop, double nowMs, bool paused = false)
     {
         _lastTickMs = nowMs;
+        bool multiplayer = RunContext.IsMultiplayerSession;
+        if (multiplayer)
+        {
+            _enabled = false;
+        }
+        else
+        {
+            _enabledCoopRun = null;
+        }
         if (!AutomationAllowed)
         {
-            if (_enabled)
-            {
-                TripCircuitBreaker("联机只读顾问 · 自动爬塔已关闭", "Co-op advisor · auto-play turned off");
-            }
+            _enabled = false;
+            _enabledCoopRun = null;
+            ResetPending();
             return;
         }
 
         // Always remember the player's actual mode, character, ascension & rotating Dread flag even before F10 Auto-Play
         // is turned on, so Auto-Restart ("AUTO" / -1) seamlessly continues the same mode, character & ascension after game over.
         RunState? observedRun = RunManager.Instance.DebugOnlyGetState();
-        if (observedRun != null && observedRun.Players.Count > 0)
+        if (!multiplayer && observedRun != null && observedRun.Players.Count > 0)
         {
             string? entry = observedRun.Players[0].Character?.Id.Entry;
             if (!string.IsNullOrWhiteSpace(entry))
@@ -255,7 +281,7 @@ public sealed class AutoPlay
             _pendingSig = 0;
             _menuSeenMs = -1;
             _openedShopInventory = null;
-            if (!AutoRestart || ReferenceEquals(_handledGameOverRun, run))
+            if (multiplayer || !AutoRestart || ReferenceEquals(_handledGameOverRun, run))
             {
                 return;
             }
@@ -387,6 +413,11 @@ public sealed class AutoPlay
         }
 
         Decision d = scan.Decision;
+        if (multiplayer && d.Kind == DecisionKind.Map && d.Episode.HasCurrentMapVote())
+        {
+            _pendingSig = 0;
+            return;
+        }
 
         // Ancient dialogue (e.g. Neow) fast advance: click the dialogue hitbox with short ~350ms pacing
         // WITHOUT recording _lastExecSig so multi-line introductions never stall for DoubleClickGuardMs per line.
@@ -508,8 +539,19 @@ public sealed class AutoPlay
         _pendingSig = 0;
         _lastHumanMouseMoveMs = -10000;
         _lastClearedHoverControl = null;
-        Log.Info($"autoplay click: {d.Kind}{(isAuto ? "/auto" : "")} -> {_plannedLabel}");
-        Assist.Apply(d, targetRow);
+        DecisionKind kind = d.Kind;
+        bool applied = multiplayer
+            ? loop.TryApplyCoopAutoplay(d, targetRow)
+            : Assist.TryApply(d, targetRow);
+        if (applied)
+        {
+            Log.Info($"autoplay click: {kind}{(isAuto ? "/auto" : "")} -> {_plannedLabel}");
+        }
+        else
+        {
+            _awaitingExecOutcome = false;
+            _lastExecSig = 0;
+        }
         loop.RequestImmediateScan();
     }
 

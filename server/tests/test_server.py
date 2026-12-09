@@ -1582,7 +1582,11 @@ class TestTCPServerProtocol(unittest.TestCase):
         th.start()
 
         try:
-            with AdvisorClient(host, port, timeout=15.0) as client:
+            session = engine.new_session()
+            with (
+                mock.patch.object(engine, "new_session", return_value=session),
+                AdvisorClient(host, port, timeout=15.0) as client,
+            ):
                 # 1. hello
                 hello = client.hello()
                 self.assertTrue(hello["ok"])
@@ -1672,7 +1676,7 @@ class TestTCPServerProtocol(unittest.TestCase):
                 self.assertTrue(client.hello()["ok"])
 
                 # 7. Handler encode_response NaN safety keeps connection alive!
-                with mock.patch.object(engine, "handle_request", return_value={"ok": True, "bad": float("nan")}):
+                with mock.patch.object(session, "handle_request", return_value={"ok": True, "bad": float("nan")}):
                     r_bad_json = client.hello()
                     self.assertFalse(r_bad_json["ok"])
                     self.assertIn("response encode error", r_bad_json["error"])
@@ -1718,8 +1722,7 @@ class TestTCPServerProtocol(unittest.TestCase):
                 self.assertEqual(rp["entropy_norm"], 0.0)
 
                 # 10. End-to-end infer.py extra_banned masking on Trial.DoubleDown!
-                # Inject synthetic event_option_key ID 2 as unsafe_event_option_keys on engine.ux_guard
-                engine.ux_guard.unsafe_event_option_keys = {2}
+                session.ux_guard.unsafe_event_option_keys = {2}
                 f_dd = _pack_obs_frame(
                     vocab_hash=vh,
                     catalog_hash=ch,
@@ -2885,6 +2888,47 @@ class TestManualSelectAndMismatch(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.vocab = Vocab.load(_REPO_DIR / "vocab" / "vocab.json")
         cls.catalog = Catalog.load(_REPO_DIR / "vocab" / "catalog.json", cls.vocab)
+
+    def test_two_connections_keep_independent_model_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            models_dir = Path(td)
+            ironclad = models_dir / "IRONCLAD-test.pt"
+            silent = models_dir / "SILENT-test.pt"
+            for version, path in enumerate((ironclad, silent), start=1):
+                _save_synthetic_ckpt(
+                    path, version=version, forecast=True, calc=True, route_summary=True,
+                    vocab=self.vocab, catalog=self.catalog,
+                )
+            engine = AdvisorEngine(ironclad, device="cpu", models_dir=models_dir, allow_auto_switch=True)
+            with AdvisorTCPServer(("127.0.0.1", 0), engine) as server:
+                host, port = server.server_address
+                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+                thread.start()
+                try:
+                    with AdvisorClient(host, port) as first, AdvisorClient(host, port) as second:
+                        for step in range(2):
+                            for client, character, checkpoint in (
+                                (second, "SILENT", silent), (first, "IRONCLAD", ironclad),
+                            ):
+                                frame = _pack_obs_frame(
+                                    vocab_hash=self.vocab.hash, catalog_hash=self.catalog.hash,
+                                    episode_id=1, step_id=step, seats=[(0, self.vocab.id("character", character), 0)],
+                                    map_nodes=1, include_forecast=True, include_calc=True,
+                                )
+                                reply = client.infer(step + 1, "test", frame)
+                                self.assertTrue(reply["ok"], reply)
+                                self.assertEqual(reply["model_file"], checkpoint.name)
+                                self.assertEqual(reply["selection_mode"], "auto")
+                            self.assertEqual(second.hello()["model_file"], silent.name)
+                        reply = first.select_model(ironclad.name)
+                        self.assertTrue(reply["ok"], reply)
+                        self.assertEqual(reply["selection_mode"], "manual")
+                        self.assertEqual(second.hello()["selection_mode"], "auto")
+                    with AdvisorClient(host, port) as reconnected:
+                        self.assertEqual(reconnected.hello()["selection_mode"], "auto")
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5.0)
 
     def test_renamed_chinese_series_and_zip_metadata_probe(self) -> None:
         # Series codes & Chinese filenames resolve cleanly without reading tensors
