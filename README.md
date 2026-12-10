@@ -8,9 +8,12 @@
 
 ## Co-op Advisor / 联机顾问
 
-This fork targets Slay the Spire 2 **v0.114.0**. The host or guest can install it independently. The advisor keeps showing the local player's available recommendations while teammates play cards, draw, or make choices. The HUD and top bar show the model's estimated win probability.
+This fork targets Slay the Spire 2 **v0.114.0**. The host or guest can install it independently. The advisor keeps showing the local player's available recommendations while teammates play cards, draw, or make choices.
 
-联机版适配 **v0.114.0**。需要建议的房主或队员安装即可。队友出牌、抽牌或选择选项时，本机仍可查看自己可用的动作建议。HUD 和游戏顶部栏会显示模型估计胜率。
+联机版适配 **v0.114.0**。需要建议的房主或队员安装即可。队友出牌、抽牌或选择选项时，本机仍可查看自己可用的动作建议。
+
+- The HUD and top bar show the team win estimate by default. Hover over the percentage to see the team and each player, or click it to choose the displayed seat. The estimates use the same model baseline and each seat's public HP, potions, and gold.
+- HUD 和游戏顶栏默认显示团队胜率。悬浮在胜率上可查看全队和每位玩家，点击可选择显示对象。数值以同一模型结果为基准，结合各席位公开的血量、药水和金币估算。
 
 - The co-op map shows a scrollable route to the act boss by default. Use **Co-op Route** in F11 settings to toggle the route. F6 controls action highlights.
 - 联机地图默认绘制到当前幕 Boss 的路线，预览时也可随地图滚动查看。F11 设置里的「联机路线」单独控制路线显示，F6 控制动作高亮。

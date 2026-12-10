@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using SpireAdvisor.Advisor;
 
 namespace SpireAdvisor.Ui;
 
@@ -46,6 +47,7 @@ public sealed class Hud
     private readonly Label _keys;
     private readonly Button _settingsBtn;
     private readonly Label _win;
+    private readonly WinRatePicker _winRatePicker;
     private readonly Label _value;
     private readonly Label _hp;
     private readonly Label _floors;
@@ -77,6 +79,7 @@ public sealed class Hud
 
     /// <summary>Called when the user clicks the HUD header's Settings button.</summary>
     public Action? OpenSettings;
+    internal Action<int>? SelectWinRate;
 
     private sealed class RowNodes
     {
@@ -125,6 +128,7 @@ public sealed class Hud
 
         HBoxContainer metrics = Row(v, 14);
         _win = MakeLabel(metrics, "", 18, Cream, bold: true);
+        _winRatePicker = new WinRatePicker(_win) { SelectionRequested = index => SelectWinRate?.Invoke(index) };
         _value = MakeLabel(metrics, "", 15, Cream);
         _hp = MakeLabel(metrics, "", 15, Cream);
         _floors = MakeLabel(metrics, "", 15, Cream);
@@ -250,14 +254,7 @@ public sealed class Hud
         return b;
     }
 
-    public void Toggle()
-    {
-        _layer.Visible = !_layer.Visible;
-        if (!_layer.Visible)
-        {
-            _dragging = false;
-        }
-    }
+    public void Toggle() => SetVisible(!_layer.Visible);
 
     public void SetVisible(bool visible)
     {
@@ -265,6 +262,7 @@ public sealed class Hud
         if (!visible)
         {
             _dragging = false;
+            _winRatePicker.HideMenu();
         }
     }
 
@@ -442,12 +440,22 @@ public sealed class Hud
 
     public static Color WinColor(double p) => p >= 0.6 ? Good : p >= 0.3 ? Mid : Bad;
 
-    public void SetMetrics(double? pwin, double? value, double? hp, double? floors, double? ms, bool estimate = false)
+    internal void SetWinRate(double? pwin, IReadOnlyList<WinRateOption>? options, int selected)
     {
         bool zh = SpireAdvisor.Decisions.Labels.Chinese;
-        string winLabel = zh ? (estimate ? "估计胜率" : "胜率") : (estimate ? "Est. P(win)" : "P(win)");
-        _win.Text = winLabel + (pwin.HasValue ? " " + (pwin.Value * 100).ToString("0.0") + "%" : " —");
-        _win.AddThemeColorOverride("font_color", pwin.HasValue ? WinColor(pwin.Value) : Muted);
+        string label = options == null ? (zh ? "胜率" : "P(win)") : options[selected].Caption;
+        string text = label + (pwin.HasValue ? " " + (pwin.Value * 100).ToString("0.0") + "%" : " —");
+        if (_win.Text != text)
+        {
+            _win.Text = text;
+            _win.AddThemeColorOverride("font_color", pwin.HasValue ? WinColor(pwin.Value) : Muted);
+        }
+        _winRatePicker.SetOptions(options, selected);
+    }
+
+    public void SetMetrics(double? value, double? hp, double? floors, double? ms)
+    {
+        bool zh = SpireAdvisor.Decisions.Labels.Chinese;
         _value.Text = value.HasValue ? "V " + value.Value.ToString("0.000") : "";
         _hp.Visible = hp.HasValue;
         _hp.Text = hp.HasValue ? (zh ? "战后HP " : "HP after ") + (hp.Value * 100).ToString("0") + "%" : "";

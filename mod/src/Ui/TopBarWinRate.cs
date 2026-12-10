@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using SpireAdvisor.Advisor;
 using SpireAdvisor.Decisions;
 
 namespace SpireAdvisor.Ui;
@@ -25,11 +27,15 @@ public sealed class TopBarWinRate : IDisposable
     private MarginContainer? _root;
     private Label? _prefixLabel;
     private Label? _valueLabel;
+    private WinRatePicker? _picker;
 
     private double? _pwin;
     private double? _renderedPwin = double.NaN;
-    private bool _estimate;
+    private IReadOnlyList<WinRateOption>? _options;
+    private int _selected;
     private bool _enabled;
+
+    internal Action<int>? SelectWinRate;
 
     public bool Enabled
     {
@@ -41,6 +47,7 @@ public sealed class TopBarWinRate : IDisposable
                 _enabled = value;
                 if (!_enabled && _root != null && GodotObject.IsInstanceValid(_root))
                 {
+                    _picker?.HideMenu();
                     _root.Visible = false;
                 }
             }
@@ -53,12 +60,15 @@ public sealed class TopBarWinRate : IDisposable
     }
 
     /// <summary>Updates the displayed win probability (<c>null</c> renders a neutral placeholder <c>--%</c>).</summary>
-    public void SetWinRate(double? pwin)
+    internal void SetWinRate(double? pwin, IReadOnlyList<WinRateOption>? options, int selected)
     {
         double? clamped = pwin.HasValue && double.IsFinite(pwin.Value)
             ? Math.Clamp(pwin.Value, 0.0, 1.0)
             : null;
         _pwin = clamped;
+        _options = options;
+        _selected = selected;
+        _picker?.SetOptions(options, selected);
         RefreshLabelsIfAttached();
     }
 
@@ -66,14 +76,14 @@ public sealed class TopBarWinRate : IDisposable
     /// Ensures the node is attached to the active run's <see cref="NTopBar"/> immediately to the left of
     /// <see cref="NTopBar.Timer"/>, and keeps visibility &amp; text synchronized. Safe to call every frame.
     /// </summary>
-    public void Sync(bool inRun, bool multiplayer)
+    public void Sync(bool inRun)
     {
         try
         {
-            _estimate = multiplayer;
             NTopBar? topBar = inRun ? NRun.Instance?.GlobalUi?.TopBar : null;
             if (topBar == null || !GodotObject.IsInstanceValid(topBar))
             {
+                _picker?.HideMenu();
                 if (_root != null && GodotObject.IsInstanceValid(_root))
                 {
                     _root.Visible = false;
@@ -84,6 +94,7 @@ public sealed class TopBarWinRate : IDisposable
                     _root = null;
                     _prefixLabel = null;
                     _valueLabel = null;
+                    _picker = null;
                     _renderedPwin = double.NaN;
                 }
                 return;
@@ -124,6 +135,7 @@ public sealed class TopBarWinRate : IDisposable
         _root = null;
         _prefixLabel = null;
         _valueLabel = null;
+        _picker = null;
         _renderedPwin = double.NaN;
 
         Container? right = topBar.RightContainer;
@@ -201,6 +213,8 @@ public sealed class TopBarWinRate : IDisposable
         _root = wrap;
         _prefixLabel = prefix;
         _valueLabel = val;
+        _picker = new WinRatePicker(val) { SelectionRequested = index => SelectWinRate?.Invoke(index) };
+        _picker.SetOptions(_options, _selected);
         RefreshLabelsIfAttached();
     }
 
@@ -229,7 +243,7 @@ public sealed class TopBarWinRate : IDisposable
             return;
         }
         bool zh = Labels.Chinese;
-        string caption = zh ? (_estimate ? "估计胜率" : "胜率") : (_estimate ? "Est. win" : "Win");
+        string caption = _options == null ? (zh ? "胜率" : "Win") : _options[_selected].Caption;
         if (_prefixLabel.Text != caption)
         {
             _prefixLabel.Text = caption;
@@ -256,6 +270,7 @@ public sealed class TopBarWinRate : IDisposable
     {
         try
         {
+            _picker?.HideMenu();
             if (_root != null && GodotObject.IsInstanceValid(_root))
             {
                 _root.GetParent()?.RemoveChild(_root);
@@ -269,6 +284,7 @@ public sealed class TopBarWinRate : IDisposable
         _root = null;
         _prefixLabel = null;
         _valueLabel = null;
+        _picker = null;
         _attachedBar = null;
     }
 }

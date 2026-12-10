@@ -33,6 +33,7 @@ public sealed class AdvisorLoop : IDisposable
     private readonly ManagedServer? _server;
     private readonly Hud _hud;
     private readonly TopBarWinRate _topBarWinRate;
+    private readonly CoopWinRate _coopWinRate = new();
     private readonly SettingsPanel _settings;
     private readonly Highlighter _marks;
     private readonly AutoPlay _autoPlay;
@@ -142,6 +143,7 @@ public sealed class AdvisorLoop : IDisposable
         _hud = new Hud(root, cfg.HudScale, new Vector2(cfg.HudX, cfg.HudY), cfg.StartVisible, cfg.StartDetailed);
         _hud.SetKeysHint(cfg.DetailKey, cfg.ToggleKey, cfg.SettingsKey);
         _topBarWinRate = new TopBarWinRate(cfg.ShowTopbarWinrate);
+        _hud.SelectWinRate = _topBarWinRate.SelectWinRate = SelectWinRate;
         _marks = new Highlighter(root, cfg.HudScale) { Enabled = cfg.HighlightEnabled };
         _settings = new SettingsPanel(
             root,
@@ -209,7 +211,29 @@ public sealed class AdvisorLoop : IDisposable
     private void SyncTopBarWinRate()
     {
         RunManager? rm = RunManager.Instance;
-        _topBarWinRate.Sync(rm is { IsInProgress: true, HasRunEnded: false }, RunContext.IsMultiplayerSession);
+        _topBarWinRate.Sync(rm is { IsInProgress: true, HasRunEnded: false });
+    }
+
+    private void SelectWinRate(int index)
+    {
+        _coopWinRate.Select(index);
+        UpdateWinRateDisplay();
+    }
+
+    private void ClearWinRate()
+    {
+        _runPwin = null;
+        _coopWinRate.ClearEstimate();
+        UpdateWinRateDisplay();
+    }
+
+    private void UpdateWinRateDisplay()
+    {
+        IReadOnlyList<WinRateOption>? options = _coopWinRate.Options;
+        int selected = _coopWinRate.Selected;
+        double? pwin = options == null ? _runPwin : options[selected].Probability;
+        _hud.SetWinRate(pwin, options, selected);
+        _topBarWinRate.SetWinRate(pwin, options, selected);
     }
 
     private void RefreshBackgroundGuard()
@@ -242,11 +266,10 @@ public sealed class AdvisorLoop : IDisposable
             PollReply();
             if (!_client.Connected && _runPwin.HasValue)
             {
-                _runPwin = null;
-                _topBarWinRate.SetWinRate(null);
+                ClearWinRate();
                 if (LastScan?.IsMultiplayer == true)
                 {
-                    _hud.SetMetrics(null, null, null, null, null, estimate: true);
+                    _hud.SetMetrics(null, null, null, null);
                 }
             }
             SyncTopBarWinRate();
@@ -368,6 +391,10 @@ public sealed class AdvisorLoop : IDisposable
         _lastHash = 0;
         _reply = null;
         _serverError = "";
+        if (_runPwin.HasValue)
+        {
+            ClearWinRate();
+        }
         _askedOpen = false;
         _askedHash = 0;
         _askedStep = -1;
@@ -674,8 +701,7 @@ public sealed class AdvisorLoop : IDisposable
                 }
                 _lastHash = 0;
                 _reply = null;
-                _runPwin = null;
-                _topBarWinRate.SetWinRate(null);
+                ClearWinRate();
                 _askedOpen = false;
                 _askedHash = 0;
                 _askedStep = -1;
@@ -905,8 +931,8 @@ public sealed class AdvisorLoop : IDisposable
         _shownSerial = -1;
         _shownCombat = null;
         _reply = null;
-        _runPwin = null;
-        _topBarWinRate.SetWinRate(null);
+        _coopWinRate.Refresh(null);
+        ClearWinRate();
         _marks.SetMapRoute(null);
         _shownActions.Clear();
         _shownLabels.Clear();
@@ -961,11 +987,20 @@ public sealed class AdvisorLoop : IDisposable
             }
             _hud.SetContext(r.IsMultiplayer ? MultiplayerLabel : "");
             _hud.ClearRows();
-            _hud.SetMetrics(null, null, null, null, null);
+            _hud.SetMetrics(null, null, null, null);
             _marks.Clear();
             UpdateMismatchWarning();
             return;
         }
+        int episode = _scanner.Episode;
+        if (episode != _lastEpisode)
+        {
+            _lastEpisode = episode;
+            ResetRunState();
+            _autoPlayWarning = "";
+        }
+        _coopWinRate.Refresh(_scanner.Context);
+        UpdateWinRateDisplay();
         if (r.State == ScanState.Busy)
         {
             AskDecision = null;
@@ -983,25 +1018,17 @@ public sealed class AdvisorLoop : IDisposable
                 _reply = null;
                 if (_scanner.Context == null)
                 {
-                    _runPwin = null;
-                    _topBarWinRate.SetWinRate(null);
+                    ClearWinRate();
                 }
                 _hud.SetContext(MultiplayerLabel);
                 _hud.ClearRows();
-                _hud.SetMetrics(_runPwin, null, null, null, null, estimate: true);
+                _hud.SetMetrics(null, null, null, null);
             }
             ConnectionStatus(Labels.Chinese ? "等待中 · " + BusyText(r.Note) : "waiting · " + r.Note);
             UpdateMismatchWarning();
             return;
         }
         Decision d = r.Decision;
-        int episode = _scanner.Episode;
-        if (episode != _lastEpisode)
-        {
-            _lastEpisode = episode;
-            ResetRunState();
-            _autoPlayWarning = "";
-        }
         bool isMapPeek = r.State == ScanState.Ask
             && d.Kind == DecisionKind.Map
             && (r.MapPeek || (_askedOpen && _askedKind != DecisionKind.Map && InputLog.Events.Count == 0));
@@ -1044,7 +1071,7 @@ public sealed class AdvisorLoop : IDisposable
         if (r.IsMultiplayer && !sameCombatActions)
         {
             _marks.Clear();
-            _hud.SetMetrics(_runPwin, null, null, null, null, estimate: true);
+            _hud.SetMetrics(null, null, null, null);
         }
         if (!holdAsked)
         {
@@ -1135,6 +1162,7 @@ public sealed class AdvisorLoop : IDisposable
             Directory.CreateDirectory(dir);
             File.WriteAllBytes(Path.Combine(dir, $"{_serial:D5}-{d.Kind}{(r.State == ScanState.Auto ? "-auto" : "")}.bin"), frame);
         }
+        _coopWinRate.RecordObservation();
         _client.Post(req);
         Log.Info($"decision #{_serial} {r.State} {d.Kind} actions={d.Actions.Count} prev={loggedPrev} peek={!advanceAsk} encode={_encodeMs:0.00}ms bytes={frame.Length}");
         ConnectionStatus(null);
@@ -1416,6 +1444,12 @@ public sealed class AdvisorLoop : IDisposable
         _shownSerial = serial;
         RankCoopTravel(reply);
         _reply = reply;
+        if (Num(reply["pwin"]) is double pwin && double.IsFinite(pwin))
+        {
+            _runPwin = Math.Clamp(pwin, 0, 1);
+            _coopWinRate.ApplyModelEstimate(_runPwin.Value);
+            UpdateWinRateDisplay();
+        }
         _lastMarked = -1;
         if (_shownState == ScanState.Ask && !_shownMapPeek)
         {
@@ -1697,20 +1731,14 @@ public sealed class AdvisorLoop : IDisposable
             return;
         }
         bool inCombat = reply["hp_pred"] != null && reply["hp_pred"]!.GetValueKind() != System.Text.Json.JsonValueKind.Null;
-        double? pwin = Num(reply["pwin"]);
-        if (pwin.HasValue && double.IsFinite(pwin.Value))
-        {
-            _runPwin = Math.Clamp(pwin.Value, 0, 1);
-            _topBarWinRate.SetWinRate(_runPwin);
-        }
         double? latency = Num(reply["infer_ms"]) + _encodeMs;
         if (multiplayer)
         {
-            _hud.SetMetrics(_runPwin, null, null, null, latency, estimate: true);
+            _hud.SetMetrics(null, null, null, latency);
         }
         else
         {
-            _hud.SetMetrics(pwin, Num(reply["value"]), inCombat ? Num(reply["hp_pred"]) : null, Num(reply["floors_pred"]), latency);
+            _hud.SetMetrics(Num(reply["value"]), inCombat ? Num(reply["hp_pred"]) : null, Num(reply["floors_pred"]), latency);
         }
         JsonArray acts = (JsonArray)reply["actions"]!;
         // Collapse equivalent rows, keeping the reply's order so the HUD, highlight and automation agree.
