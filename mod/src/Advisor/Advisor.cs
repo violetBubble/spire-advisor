@@ -204,6 +204,7 @@ public sealed class AdvisorLoop : IDisposable
         _settings.Changed = () =>
         {
             _autoPlay.ApplyConfig(_cfg);
+            RankCoopCombat(_reply);
             _marks.Enabled = _cfg.HighlightEnabled;
             _topBarWinRate.Enabled = _cfg.ShowTopbarWinrate;
             SyncTopBarWinRate();
@@ -332,9 +333,8 @@ public sealed class AdvisorLoop : IDisposable
     {
         IReadOnlyList<WinRateOption>? options = _coopWinRate.Options;
         int selected = _coopWinRate.Selected;
-        double? pwin = options == null ? _runPwin : options[selected].Probability;
-        _hud.SetWinRate(pwin, options, selected);
-        _topBarWinRate.SetWinRate(pwin, options, selected);
+        _hud.SetWinRate(_runPwin, options, selected);
+        _topBarWinRate.SetWinRate(_runPwin, options, selected);
     }
 
     private void RefreshBackgroundGuard()
@@ -1153,11 +1153,15 @@ public sealed class AdvisorLoop : IDisposable
             && d.Kind == DecisionKind.Map
             && (r.MapPeek || (_askedOpen && _askedKind != DecisionKind.Map && InputLog.Events.Count == 0));
         long t0 = Stopwatch.GetTimestamp();
-        int encodedStep = (_skipNextStepIncrement && r.State == ScanState.Ask && !isMapPeek && _step > 0) ? _step : _step + 1;
+        bool sameCombatActions = r.IsMultiplayer && MatchesShownCombat(r);
+        // A teammate can change the board many times before we play. Re-score those
+        // snapshots without committing a fictitious local action or wiping PublicHistory.
+        bool combatRefresh = sameCombatActions && _askedOpen && _askedKind == DecisionKind.Combat;
+        int encodedStep = combatRefresh ? _askedStep
+            : (_skipNextStepIncrement && r.State == ScanState.Ask && !isMapPeek && _step > 0) ? _step : _step + 1;
         byte[] frame = _frames.Encode(d, episode, encodedStep, _autoSteps);
         _encodeMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
         ulong hash = FrameSource.ContentHash(frame);
-        bool sameCombatActions = r.IsMultiplayer && MatchesShownCombat(r);
         AskDecision = r.State == ScanState.Ask ? d : null;
         if (hash == _lastHash)
         {
@@ -1181,7 +1185,7 @@ public sealed class AdvisorLoop : IDisposable
         }
         bool uiConfirmHold = r.State == ScanState.Auto && r.UiOnly;
         bool returnToAsked = r.State == ScanState.Ask && !isMapPeek && _askedOpen && hash == _askedHash && InputLog.Events.Count == 0;
-        bool holdAsked = uiConfirmHold || isMapPeek || returnToAsked;
+        bool holdAsked = uiConfirmHold || isMapPeek || returnToAsked || combatRefresh;
         if (returnToAsked && _askedStep > 0 && encodedStep != _askedStep)
         {
             frame = _frames.Encode(d, episode, _askedStep, _autoSteps);
@@ -1233,7 +1237,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             req.Header["game_mode"] = runGameMode;
         }
-        bool advanceAsk = r.State == ScanState.Ask && !isMapPeek && !returnToAsked;
+        bool advanceAsk = r.State == ScanState.Ask && !holdAsked;
         int loggedPrev = advanceAsk ? _prevAction : -1;
         if (advanceAsk)
         {
@@ -1331,6 +1335,13 @@ public sealed class AdvisorLoop : IDisposable
         Decision live = current.Decision;
         if (!ReferenceEquals(live.Episode, episode) || live.Kind != kind || live.SubKind != subKind
             || (live.Kind == DecisionKind.Map && episode.HasCurrentMapVote()))
+        {
+            return false;
+        }
+        // End Turn remains legal even if a teammate just gave us cards, energy or block.
+        // The scanner reuses its Decision object, so compare with the saved frame, not planned.
+        if (kind == DecisionKind.Combat && (current.State != _shownState
+            || FrameSource.ContentHash(_frames.Encode(live, _lastEpisode, _step, _autoSteps)) != _lastHash))
         {
             return false;
         }
@@ -1471,6 +1482,7 @@ public sealed class AdvisorLoop : IDisposable
             ["kind"] = _askedKind.ToString(),
             ["pwin"] = reply?["pwin"]?.DeepClone(),
             ["ux_guard_event"] = reply?["ux_guard_event"]?.DeepClone(),
+            ["coop_combat"] = reply?["coop_combat"]?.DeepClone(),
             ["top3"] = top,
             ["chosen"] = action,
             ["chosen_label"] = action >= 0 && action < _askedLabels.Count ? _askedLabels[action] : null,
@@ -1562,6 +1574,7 @@ public sealed class AdvisorLoop : IDisposable
         _lastMismatchRf = 0;
         _serverError = "";
         _shownSerial = serial;
+        RankCoopCombat(reply);
         RankCoopTravel(reply);
         _reply = reply;
         if (Num(reply["pwin"]) is double pwin && double.IsFinite(pwin))
@@ -1577,6 +1590,42 @@ public sealed class AdvisorLoop : IDisposable
         }
         ConnectionStatus(null);
         Render();
+    }
+
+    private void RankCoopCombat(JsonObject? reply)
+    {
+        if (LastScan?.IsMultiplayer != true || _shownState != ScanState.Ask || _shownKind != DecisionKind.Combat
+            || reply?["coop_combat"] is not JsonObject choice || reply["actions"] is not JsonArray actions
+            || actions.Count < 2 || choice["row"] is not JsonValue id || !id.TryGetValue(out int row)
+            || row < 0 || row >= _shownActions.Count || _shownActions[row].Verb != Verb.PlayCard)
+        {
+            return;
+        }
+
+        // Move the row in the one list used by the HUD, highlights and F10. Keep its
+        // original probability and position so F11 can restore the exact model order.
+        int original = choice["original_index"]?.GetValue<int>() ?? -1;
+        if (_cfg.CoopCombatGuard && original < 0)
+        {
+            for (int i = 1; i < actions.Count; i++)
+            {
+                if (actions[i] is JsonObject candidate && candidate["row"]?.GetValue<int>() == row
+                    && candidate["banned"]?.GetValue<bool>() == false)
+                {
+                    actions.RemoveAt(i);
+                    actions.Insert(0, candidate);
+                    choice["original_index"] = i;
+                    break;
+                }
+            }
+        }
+        else if (!_cfg.CoopCombatGuard && original > 0 && original < actions.Count && actions[0]?["row"]?.GetValue<int>() == row)
+        {
+            JsonNode? candidate = actions[0];
+            actions.RemoveAt(0);
+            actions.Insert(original, candidate);
+            choice.Remove("original_index");
+        }
     }
 
     private void RankCoopTravel(JsonObject reply)
@@ -1838,6 +1887,17 @@ public sealed class AdvisorLoop : IDisposable
             _ => "",
         };
         bool multiplayer = LastScan?.IsMultiplayer == true;
+        if (multiplayer && reply?["coop_combat"] is JsonObject choice && choice["original_index"] != null)
+        {
+            uxNote += choice["reason"]?.GetValue<string>() switch
+            {
+                "finish" => Labels.Chinese ? " · 斩杀优先" : " · Finish enemy",
+                "prevent_loss" => Labels.Chinese ? " · 补防减伤" : " · Reduce HP loss",
+                "covered" => Labels.Chinese ? " · 防御已足，转攻" : " · Already covered",
+                "pressure" => Labels.Chinese ? " · 抢攻（预计损血 ≤2）" : " · Pressure (est. loss ≤2 HP)",
+                _ => Labels.Chinese ? " · 回合结束前补伤害" : " · Attack before ending",
+            };
+        }
         _hud.SetContext((multiplayer ? MultiplayerLabel + " · " : "") + (_shownState == ScanState.Auto
             ? kind + (multiplayer
                 ? (Labels.Chinese ? " · 建议推进" : " · continue suggested")

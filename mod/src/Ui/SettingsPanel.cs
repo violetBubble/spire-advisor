@@ -333,6 +333,11 @@ public sealed class SettingsPanel : IDisposable
             v => { _cfg.ShowCoopMapRoute = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
+        AddTogglePill(toggleFlow, zh ? "联机战斗修正" : "Co-op Combat Guard",
+            () => _cfg.CoopCombatGuard,
+            v => { _cfg.CoopCombatGuard = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
         AddTogglePill(toggleFlow, zh ? $"单步辅助 ({cfg.AssistKey})" : $"Assist ({cfg.AssistKey})",
             () => _cfg.AssistClickEnabled,
             v => { _cfg.AssistClickEnabled = v; NotifyChanged(immediateSave: true); },

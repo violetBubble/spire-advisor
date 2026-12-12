@@ -688,23 +688,30 @@ public sealed class Hud : IDisposable
 
     public static Color WinColor(double p) => p >= 0.6 ? Good : p >= 0.3 ? Mid : Bad;
 
+    internal static Color MetricColor(WinRateOption metric)
+    {
+        if (metric.Value is not double value) return Muted;
+        if (!metric.IsImpact) return WinColor(value);
+        return Math.Abs(value) < 0.0005 ? Cream : value > 0 ? Good : Bad;
+    }
+
     internal void SetWinRate(double? pwin, IReadOnlyList<WinRateOption>? options, int selected)
     {
         bool zh = SpireAdvisor.Decisions.Labels.Chinese;
-        string? caption = options?[selected].Caption;
-        SetWinRateLabel(_win, caption ?? (zh ? "胜率" : "P(win)"), pwin);
-        SetWinRateLabel(_miniWin, caption ?? (zh ? "胜率" : "Win"), pwin);
+        WinRateOption metric = options?[selected] ?? new WinRateOption(zh ? "胜率" : "P(win)", "", pwin);
+        SetWinRateLabel(_win, metric);
+        SetWinRateLabel(_miniWin, options == null && !zh ? metric with { Caption = "Win" } : metric);
         _winRatePicker.SetOptions(options, selected);
         _miniWinRatePicker.SetOptions(options, selected);
     }
 
-    private static void SetWinRateLabel(Label label, string caption, double? pwin)
+    private static void SetWinRateLabel(Label label, WinRateOption metric)
     {
-        string text = caption + (pwin.HasValue ? " " + (pwin.Value * 100).ToString("0.0") + "%" : " —");
+        string text = metric.Caption + " " + metric.Formatted;
         if (label.Text != text)
         {
             label.Text = text;
-            label.AddThemeColorOverride("font_color", pwin.HasValue ? WinColor(pwin.Value) : Muted);
+            label.AddThemeColorOverride("font_color", MetricColor(metric));
         }
     }
 

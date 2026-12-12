@@ -73,7 +73,9 @@ internal sealed class WinRatePicker
         {
             tooltip.AppendLine(Describe(option));
         }
-        tooltip.AppendLine(Labels.Chinese ? "基于模型与各席位的公开状态估算" : "Estimated from the model and each seat's public state");
+        tooltip.AppendLine(Labels.Chinese
+            ? "团队胜率由本机模型估算。资源影响以其他队友的平均资源分为基准，\n显示血量比例、药水和金币让团队估值高或低多少个百分点（pp）。\n不统计伤害、支援或操作表现。"
+            : "Team win is a local estimate. Resource impact shows how many percentage points (pp)\nHP, potions and gold add or subtract compared with the other players' average score.\nDamage, support and play quality are excluded.");
         tooltip.Append(Labels.Chinese ? "点击选择显示对象" : "Click to choose a view");
         string text = tooltip.ToString();
         bool changedText = _button.TooltipText != text;
@@ -120,6 +122,5 @@ internal sealed class WinRatePicker
         }
     }
 
-    private static string Describe(WinRateOption option) => option.Detail + "  "
-        + (option.Probability is double p ? (p * 100).ToString("0.0") + "%" : "—");
+    private static string Describe(WinRateOption option) => option.Detail + "  " + option.Formatted;
 }

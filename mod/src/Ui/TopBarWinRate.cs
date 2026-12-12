@@ -30,7 +30,7 @@ public sealed class TopBarWinRate : IDisposable
     private WinRatePicker? _picker;
 
     private double? _pwin;
-    private double? _renderedPwin = double.NaN;
+    private WinRateOption? _renderedMetric;
     private IReadOnlyList<WinRateOption>? _options;
     private int _selected;
     private bool _enabled;
@@ -95,7 +95,7 @@ public sealed class TopBarWinRate : IDisposable
                     _prefixLabel = null;
                     _valueLabel = null;
                     _picker = null;
-                    _renderedPwin = double.NaN;
+                    _renderedMetric = null;
                 }
                 return;
             }
@@ -136,7 +136,7 @@ public sealed class TopBarWinRate : IDisposable
         _prefixLabel = null;
         _valueLabel = null;
         _picker = null;
-        _renderedPwin = double.NaN;
+        _renderedMetric = null;
 
         Container? right = topBar.RightContainer;
         if (right == null || !GodotObject.IsInstanceValid(right) || right.GetChildCount() == 0)
@@ -243,26 +243,13 @@ public sealed class TopBarWinRate : IDisposable
             return;
         }
         bool zh = Labels.Chinese;
-        string caption = _options == null ? (zh ? "胜率" : "Win") : _options[_selected].Caption;
-        if (_prefixLabel.Text != caption)
+        WinRateOption metric = _options?[_selected] ?? new WinRateOption(zh ? "胜率" : "Win", "", _pwin);
+        if (_renderedMetric != metric)
         {
-            _prefixLabel.Text = caption;
-        }
-        bool samePwin = (_pwin.HasValue == _renderedPwin.HasValue)
-            && (!_pwin.HasValue || (double.IsFinite(_renderedPwin!.Value) && Math.Abs(_pwin.Value - _renderedPwin.Value) < 1e-4));
-        if (!samePwin)
-        {
-            _renderedPwin = _pwin;
-            if (_pwin.HasValue)
-            {
-                _valueLabel.Text = (_pwin.Value * 100.0).ToString("0.0") + "%";
-                _valueLabel.AddThemeColorOverride("font_color", Hud.WinColor(_pwin.Value));
-            }
-            else
-            {
-                _valueLabel.Text = "--%";
-                _valueLabel.AddThemeColorOverride("font_color", Hud.Muted);
-            }
+            _renderedMetric = metric;
+            _prefixLabel.Text = metric.Caption;
+            _valueLabel.Text = metric.Value == null && !metric.IsImpact ? "--%" : metric.Formatted;
+            _valueLabel.AddThemeColorOverride("font_color", Hud.MetricColor(metric));
         }
     }
 

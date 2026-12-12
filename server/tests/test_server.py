@@ -104,6 +104,8 @@ def _pack_obs_frame(
     crystal_divinations: int = 0,
     game_mode: int = 0,
     act_dominion_flags: int = 0,
+    global_overrides: dict[int, int] | None = None,
+    table_overrides: dict[int, np.ndarray] | None = None,
 ) -> bytes:
     """Build a valid binary OBS frame (base 16 tables + optional FORECAST / CALC / STRUCT_REF trailers)."""
     if actions is None:
@@ -256,6 +258,14 @@ def _pack_obs_frame(
                 opt_arr[i, int(S.OptionCol.AMOUNT)] = option_amounts[i]
         tables[int(S.Table.OPTIONS)] = opt_arr
 
+    overrides = table_overrides or {}
+    if S.Table.SEATS in overrides:
+        gvals[S.G.N_SEATS] = len(overrides[S.Table.SEATS])
+    for col, value in (global_overrides or {}).items():
+        gvals[col] = value
+    for tid in range(S.N_TABLES):
+        if tid in overrides:
+            tables[tid] = overrides[tid]
     dir_words = np.zeros((S.N_TABLES, S.DIR_STRIDE), dtype=np.int32)
     body = bytearray()
     for t in range(S.N_TABLES):
@@ -271,6 +281,7 @@ def _pack_obs_frame(
 
     def _append_trailer(tid: int, arr: np.ndarray) -> None:
         nonlocal n_tables
+        arr = overrides.get(tid, arr)
         raw_t = np.ascontiguousarray(arr, dtype="<i4").tobytes()
         dir_off = S.DATA_OFFSET + len(body) + len(trailers)
         data_off = dir_off + S.DIR_STRIDE * S.WORD
@@ -318,7 +329,7 @@ def _pack_obs_frame(
     header[int(S.H.MSG_TYPE)] = int(S.MsgType.OBS)
     header[int(S.H.FLAGS)] = 0
     header[int(S.H.RESULT)] = int(S.Result.IN_PROGRESS)
-    header[int(S.H.N_ACTIONS)] = len(actions)
+    header[int(S.H.N_ACTIONS)] = len(tables[S.Table.ACTIONS])
     header[int(S.H.EPISODE_ID)] = episode_id
     header[int(S.H.STEP_ID)] = step_id
     header[int(S.H.VOCAB_HASH)] = _i32(vocab_hash)
@@ -332,7 +343,7 @@ def _pack_obs_frame(
         bytes(trailers),
     ])
     parsed = parse_frame(raw, verify_hashes=True)
-    assert parsed.n_actions == len(actions)
+    assert parsed.n_actions == len(tables[S.Table.ACTIONS])
     return raw
 
 

@@ -26,12 +26,16 @@
 
 ## Co-op Advisor / 联机顾问
 
-The co-op build **v1.9.0-coop.1** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. The advisor keeps showing the local player's available recommendations while teammates play cards, draw, or make choices.
+The co-op build **v1.9.0-coop.2** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
 
-联机版 **v1.9.0-coop.1** 适配 **v0.115.0**。需要建议的房主或队员安装即可。队友出牌、抽牌或选择选项时，本机仍可查看自己可用的动作建议。
+联机版 **v1.9.0-coop.2** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
 
-- The HUD, including its collapsed view, and the top bar show the team win estimate by default. Hover over the percentage to see the team and each player, or click it to choose the displayed seat. The estimates use the same model baseline and each seat's public HP, potions, and gold.
-- HUD（包括折叠后的悬浮条）和游戏顶栏默认显示团队胜率。悬浮在胜率上可查看全队和每位玩家，点击可选择显示对象。数值以同一模型结果为基准，结合各席位公开的血量、药水和金币估算。
+- The HUD, collapsed display and top bar default to the local **team win estimate**. Hover to inspect each seat or click to select one. **Resource impact** measures the change in percentage points (pp) relative to replacing that seat's HP, potions and gold score with the other players' mean. It excludes damage, support and play quality. Estimates may vary by client.
+- HUD、折叠条和游戏顶栏默认显示本机估算的**团队胜率**。悬浮可查看各席位，点击可切换到**资源影响**。固定模型基准，用其余队友的平均资源分替代该席位的分数，再比较团队估值。例如当前估值 62%，替代后 60%，显示 `+2.0 pp`（高 2 个百分点）。资源分只看血量比例、药水数量和金币，不衡量输出、支援或操作水平。各端估值可能不同。
+- **Co-op Combat Guard** is on by default in F11. When the model would pass or play a basic block card, the guard checks direct damage, finishing blows and preventable HP loss. Against bosses or enemies with Ritual or Territorial, a healthy player may trade up to **2 projected HP** to land a first attack. The HUD explains the change. Highlights and F10 follow the revised order while the displayed probabilities stay unchanged. F10 also rechecks the board before clicking.
+- F11 的**联机战斗修正**默认开启。模型想结束回合或打普通防御牌时，顾问会检查能否直接斩杀、减少掉血或在防御充足时补伤害。面对 Boss 或有仪式、领地效果的敌人，若本回合尚未攻击、血量至少 20 且不低于一半、预计只掉 1–2 点血，可能优先用剩余费用打出至少 6 点有效伤害。HUD 会标注原因，高亮和 F10 同步采用修正顺序，显示的概率保留原值。F10 点击前还会复核战况。
+- The guard covers selected simple cards and skips uncertain previews and known risks such as Thorns. It can leave energy unspent. A server started with `--no-ux-guard` disables these suggestions. Each seat plans independently. The [SpireNet v2.2 results](https://github.com/YuuLuo/spirenet/releases/tag/v2.2) cover solo play.
+- 修正只覆盖部分简单牌，遇到伤害预览不明、荆棘等风险时会跳过，允许留费。服务端使用 `--no-ux-guard` 时不会提供这项修正。各端仍独立决策，[SpireNet v2.2 公布的成绩](https://github.com/YuuLuo/spirenet/releases/tag/v2.2)来自单人测试。要复盘具体局面，可临时打开下文的 `log_decisions` 和 `dump_frames`。
 
 - The co-op map shows a scrollable route to the act boss by default. Use **Co-op Route** in F11 settings to toggle the route. F6 controls action highlights.
 - 联机地图默认绘制到当前幕 Boss 的路线，预览时也可随地图滚动查看。F11 设置里的「联机路线」单独控制路线显示，F6 控制动作高亮。
@@ -209,6 +213,7 @@ Most timing & behavior settings can be adjusted live in-game via **`F11`** (or t
 | `hud_scale` / `hud_x` / `hud_y` / `start_visible` / `start_detailed` / `hud_collapsed` | `1.0` / `-1` / `132` / `true` / `false` / `false` | HUD scale (`0.65–1.80`), position, and initial / collapsed mini-pill state |
 | `highlight_key` / `detail_key` / `toggle_key` / `assist_key` / `autoplay_key` / `settings_key` | `F6` / `F7` / `F8` / `F9` / `F10` / `F11` | Hotkeys (Godot `Key` names) |
 | `show_coop_map_route` | `true` | Show the full co-op map route. Toggle it under **Co-op Route** in F11 settings. |
+| `coop_combat_guard` | `true` | Allow **Co-op Combat Guard** in F11 to revise passes and simple block plays in co-op combat. |
 | `highlight_enabled` / `highlight_top_k` | `true` / `3` | On-screen UI highlight toggle & count |
 | `assist_click_enabled` | `false` | Opt-in gate for `F9` single-step assist click |
 | `autoplay_enabled` | `false` | Start with auto-play enabled (`F10` toggles live) |

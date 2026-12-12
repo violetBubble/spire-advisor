@@ -6,9 +6,15 @@ using SpireHost.Driver;
 
 namespace SpireAdvisor.Advisor;
 
-internal readonly record struct WinRateOption(string Caption, string Detail, double? Probability);
+internal readonly record struct WinRateOption(string Caption, string Detail, double? Value, bool IsImpact = false)
+{
+    // Values are fractions throughout. Only a probability gets a percent sign.
+    public string Formatted => Value is not double value ? "—" : IsImpact
+        ? (value * 100).ToString("+0.0;-0.0;0.0") + " pp"
+        : (value * 100).ToString("0.0") + "%";
+}
 
-/// <summary>Estimates each seat against the same model baseline using publicly visible resources.</summary>
+/// <summary>One shared win estimate and the sensitivity of that estimate to each seat's public resources.</summary>
 internal sealed class CoopWinRate
 {
     private RunContext? _context;
@@ -28,7 +34,7 @@ internal sealed class CoopWinRate
 
     public void Refresh(RunContext? context)
     {
-        if (context?.IsMultiplayer != true)
+        if (context?.IsMultiplayer != true || context.Run.Players.Count < 2)
         {
             context = null;
         }
@@ -48,26 +54,34 @@ internal sealed class CoopWinRate
         bool zh = Labels.Chinese;
         IReadOnlyList<Player> players = context.Run.Players;
         var options = new WinRateOption[players.Count + 1];
+        Span<double> strengths = stackalloc double[players.Count];
         double totalStrength = 0;
         for (int seat = 0; seat < players.Count; seat++)
         {
-            Player player = players[seat];
-            double strength = Strength(player);
-            totalStrength += strength;
-            bool own = seat == context.LocalSeat;
-            string caption = zh
-                ? (own ? "个人胜率" : $"{seat + 1}号位胜率")
-                : (own ? "Your win" : $"Seat {seat + 1} win");
-            string name = player.Creature.Name.Replace('\r', ' ').Replace('\n', ' ');
-            string detail = zh
-                ? $"{seat + 1}号位 · {name}{(own ? "（自己）" : "")}"
-                : $"Seat {seat + 1} · {name}{(own ? " (you)" : "")}";
-            options[seat + 1] = new WinRateOption(caption, detail, Estimate(strength));
+            strengths[seat] = Strength(players[seat]);
+            totalStrength += strengths[seat];
         }
 
-        // These estimates describe a shared outcome. Pool every member's log odds with equal weight.
         string team = zh ? "团队胜率" : "Team win";
-        options[0] = new WinRateOption(team, team, Estimate(totalStrength / Math.Max(1, players.Count)));
+        double? teamWin = Estimate(totalStrength / players.Count);
+        options[0] = new WinRateOption(team, team, teamWin);
+        for (int seat = 0; seat < players.Count; seat++)
+        {
+            Player player = players[seat];
+            bool own = seat == context.LocalSeat;
+            string caption = zh
+                ? (own ? "我的资源影响" : $"{seat + 1}号位资源影响")
+                : (own ? "Your resource impact" : $"Seat {seat + 1} resource impact");
+            string name = player.Creature.Name.Replace('\r', ' ').Replace('\n', ' ');
+            string detail = zh
+                ? $"{seat + 1}号位 · {name}{(own ? "（自己）" : "")} · 资源影响"
+                : $"Seat {seat + 1} · {name}{(own ? " (you)" : "")} · Resource impact";
+            // Replacing just this seat's score with the other seats' mean makes that the new team mean.
+            // Keep the original model baseline fixed, including for the local player.
+            double others = (totalStrength - strengths[seat]) / (players.Count - 1);
+            options[seat + 1] = new WinRateOption(caption, detail, teamWin - Estimate(others), IsImpact: true);
+        }
+
         Options = options;
         if (Selected >= options.Length)
         {

@@ -74,6 +74,7 @@ $requiredBundledFiles = @(
     'server\spire\crystal_mech_v2.py',
     'server\spire\class_deck_mech.py',
     'server\spire\combat_tactical_v2.py',
+    'server\spire\coop_combat.py',
     'server\spire\pile_forecast_v1.py',
     'server\spire\pile_forecast_v2.py',
     'server\spire\macro_obs_v1.py',
@@ -288,7 +289,9 @@ $modelsSection
   F11         打开 / 关闭【游戏内设置菜单】（也可直接点击 HUD 右上角 ⚙ 设置 按钮；Esc 关闭）
 
   联机路线   默认绘制到本幕 Boss，在 F11 设置的「联机路线」开关中控制。
-  联机胜率   悬浮查看全队和每位玩家的估计胜率，点击切换。折叠 HUD 后仍可查看。
+  联机胜率   默认显示团队胜率。点击可切换为各席位相对队友均值的资源影响（pp 表示百分点）。
+  战斗修正   F11 的「联机战斗修正」可调整提前结束和多余防御。提示抢攻时预计会掉 1～2 点血，实际结果可能不同。
+             修正时首选动作与 F10 保持一致，动作百分比保留模型原值。请同步更新推理服务。
   联机爬塔   F10 为本机席位开启自动出牌、领奖和投路线票。双开时可分别开启。
 
 --------------------------------------------------------------------
@@ -302,6 +305,7 @@ $modelsSection
    - 自动爬塔 (F10)
    - 画面高亮 (F6)
    - 联机路线
+   - 联机战斗修正（默认开启）
    - 单步辅助点击 (F9)
    - 结算后自动开新局（默认 AUTO / -1 跟随上局模式、角色与进阶，支持标准与恐惧模式及恐惧轮换角色；可在设置菜单指定重开模式/固定角色/A0~A10；有未完成存档时会优先继续而非放弃）
    - 自动运行时后台保活（切出窗口不降帧、不静音）
@@ -404,6 +408,7 @@ foreach ($relTop in @(
     'server\spire\crystal_mech_v2.py',
     'server\spire\class_deck_mech.py',
     'server\spire\combat_tactical_v2.py',
+    'server\spire\coop_combat.py',
     'server\spire\pile_forecast_v1.py',
     'server\spire\pile_forecast_v2.py',
     'server\spire\macro_obs_v1.py',

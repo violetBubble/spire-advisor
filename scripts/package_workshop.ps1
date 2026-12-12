@@ -75,6 +75,7 @@ $requiredDistFiles = @(
     'server\spire\crystal_mech_v2.py',
     'server\spire\class_deck_mech.py',
     'server\spire\combat_tactical_v2.py',
+    'server\spire\coop_combat.py',
     'server\spire\pile_forecast_v1.py',
     'server\spire\pile_forecast_v2.py',
     'server\spire\macro_obs_v1.py',

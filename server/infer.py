@@ -31,6 +31,7 @@ import torch
 from torch import Tensor
 
 import spire.schema as schema_mod
+from spire.coop_combat import suggest as suggest_coop_combat
 from spire.cycle import CycleBan, CycleStatus
 from spire.history import PublicHistory
 from spire.model import (
@@ -2556,6 +2557,11 @@ class AdvisorEngine:
                     "version": m.version,
                     "reset_flags": int(m.reset_flags),
                 }
+
+                if self.ux_guard_enabled and frame.n_seats > 1 and ux_res.event != "poison_lethal":
+                    alternative = suggest_coop_combat(frame, m.vocab, actions)
+                    if alternative is not None:
+                        resp["coop_combat"] = alternative
 
                 if not peek:
                     if not same_step_rescore:
