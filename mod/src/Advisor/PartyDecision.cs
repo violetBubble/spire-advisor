@@ -63,7 +63,9 @@ internal static class PartyDecision
     {
         string note = zh ? "首项为团队建议，列表百分比为本机模型偏好。" : "Team pick first. Percentages show local policy.";
         if (party["assignments"] is JsonArray rows)
-            return note + "\n" + string.Join("\n", rows.Select((r, i) =>
+            return (zh ? "列表和高亮为个人偏好。F10 自动分配如下。\n"
+                       : "The list and highlights show your preferences. F10 allocation\n")
+                + string.Join("\n", rows.Select((r, i) =>
                 (int?)r is int idx && idx >= 0 && idx < labels.Count ? $"P{i + 1}  {labels[idx]}" : ""));
         if (party["support"] is JsonArray support)
             return note + "\n" + string.Join("  ", support.Select((p, i) => $"P{i + 1}  {(double)p!:P1}"));
@@ -76,7 +78,7 @@ internal static class PartyDecision
             return zh ? $"团队路线 · {party["covered"]} 席平均偏好 {score.GetValue<double>():P1}"
                 : $"Team route · {party["covered"]} seats · mean preference {score.GetValue<double>():P1}";
         if (party["slots"] is JsonArray slots)
-            return (zh ? "遗物分配 · " : "Relics · ") + string.Join("  ", slots.Select((s, i) => $"P{i + 1} → #{(int)s! + 1}"));
+            return (zh ? "F10 自动分配 · " : "F10 allocation · ") + string.Join("  ", slots.Select((s, i) => $"P{i + 1} → #{(int)s! + 1}"));
         return "";
     }
 }

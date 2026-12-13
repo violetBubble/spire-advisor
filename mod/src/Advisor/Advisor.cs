@@ -1936,8 +1936,9 @@ public sealed class AdvisorLoop : IDisposable
             _hud.SetMetrics(Num(reply["value"]), inCombat ? Num(reply["hp_pred"]) : null, Num(reply["floors_pred"]), latency);
         }
         JsonArray acts = (JsonArray)reply["actions"]!;
-        // Keep the original probabilities for inspection. Mark the joint pick first.
-        int joint = acts.Count == 0 ? -1 : PartyDecision.Row(reply, (int)acts[0]!["row"]!);
+        // The shared chest is a personal recommendation on screen. Only F10 allocates it.
+        int joint = acts.Count == 0 || _shownKind == DecisionKind.Treasure ? -1
+            : PartyDecision.Row(reply, (int)acts[0]!["row"]!);
         List<(HudRow row, int count, int first, int firstOrder)> merged = new List<(HudRow, int, int, int)>();
         for (int i = 0; i < acts.Count; i++)
         {
