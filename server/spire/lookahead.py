@@ -1,4 +1,4 @@
-"""Incremental, session-local lookahead. Never produces a control action.
+"""Incremental, session-local lookahead with optional policy-guided combat search.
 
 One client poll = at most one bounded forward call. A new observation discards
 this job. All policy history used here is private to its individual path.
@@ -13,6 +13,7 @@ import numpy as np
 
 from . import schema as S
 from .battle import Battle, outlook, public_hazards
+from .combat_search import CombatSearch
 from .projection import Macro, Unsupported, public, require
 from .proto import Frame
 
@@ -33,7 +34,7 @@ class Path:
 
 
 class Lookahead:
-    def __init__(self, model, source, actions, mode, history=None):
+    def __init__(self, model, source, actions, mode, history=None, *, search=False):
         require(public(source) and mode in MODES)
         self.start = time.monotonic()
         self.model, self.source = model, source
@@ -71,6 +72,11 @@ class Lookahead:
         self.ranges = {}
         self.route = source.kind == S.Kind.MAP
         self.route_path = None
+        self.tree = None
+        if (search and mode != "fast" and self.combat and source.kind == S.Kind.COMBAT
+                and len(self.legal) > 1 and self.report.get("pass_loss") is not None
+                and not self.report["hazards"]):
+            self.tree = CombatSearch(self, actions)
         self.reset()
         self.queue = []
         if not self.combat:
@@ -201,14 +207,25 @@ class Lookahead:
                             item["first"] = int(wins[:, eligible.index(item["row"])].sum())
                     self.report["compared"] = len(eligible)
             self.report["scenarios"] = len(self.paired)
+        if self.tree is not None:
+            self.report["search"] = self.tree.report()
         return dict(self.report, rows=rows, more=not self.finished,
                     elapsed_ms=round((time.monotonic() - self.start) * 1000, 1))
 
     def step(self):
-        if self.finished or self.expired():
+        if self.expired() and not self.finished:
+            if self.tree is not None:
+                self.tree.stop("budget")
             self.finished = True
+        if self.finished:
             return self.snapshot()
         started = time.monotonic()
+        if self.tree is not None:
+            self.tree.batch(MAX_BATCH)
+            elapsed = time.monotonic() - started
+            if not self.finished and time.monotonic() + elapsed >= self.deadline:
+                self.tree.stop("budget")
+            return self.snapshot()
         if len(self.legal) > 1 or (self.route and self.legal):
             self.run_batch()
         else:

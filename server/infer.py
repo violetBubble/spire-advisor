@@ -54,6 +54,7 @@ from spire.tokenize import (
     history_width,
 )
 from spire.lookahead import Lookahead, MODES
+from spire.combat_search import eligible as search_eligible
 from spire.vocab import Catalog, Vocab, make_synthetic_catalog, make_synthetic_vocab
 from ux_guard import UXGuard, UXGuardDecision
 
@@ -984,6 +985,7 @@ class LoadedModel:
         mutate_states: bool,
         use_compile: bool,
         compile_backend: str,
+        strict_values: bool = False,
     ) -> tuple[list[int], list[np.ndarray], np.ndarray, np.ndarray | None, list[Sample]]:
         for idx, fr in enumerate(sub_frames):
             if not fr.is_obs:
@@ -1045,7 +1047,10 @@ class LoadedModel:
             g_np = np.ascontiguousarray(g_t.detach().float().cpu().numpy(), dtype=np.float32)
 
         lg_np = out["logits"].detach().float().cpu().numpy()
-        pwin_t = torch.sigmoid(out["pwin_logit"].detach().float())
+        value_logits = out["pwin_logit"].detach().float()
+        if strict_values and not torch.isfinite(value_logits).all():
+            raise ValueError("Non-finite branch value")
+        pwin_t = torch.sigmoid(value_logits)
         pwin_np = np.ascontiguousarray(pwin_t.cpu().numpy(), dtype=np.float32)
         pwin_np = np.where(np.isfinite(pwin_np), pwin_np, np.float32(0.5))
 
@@ -1073,6 +1078,7 @@ class LoadedModel:
         compile_backend: str = "auto",
         chunk_size: int = 256,
         return_samples: bool = False,
+        strict_values: bool = False,
     ) -> (
         tuple[list[int], list[np.ndarray], np.ndarray, np.ndarray | None]
         | tuple[list[int], list[np.ndarray], np.ndarray, np.ndarray | None, list[Sample]]
@@ -1108,6 +1114,7 @@ class LoadedModel:
                 mutate_states=mutate_states,
                 use_compile=use_compile,
                 compile_backend=compile_backend,
+                strict_values=strict_values,
             )
             acts_all.extend(a)
             logits_all.extend(lgs)
@@ -2008,6 +2015,7 @@ class AdvisorEngine:
                 "server": "advisor/1",
                 "team_win": True,
                 "lookahead": 1,
+                "combat_search": 1,
                 "server_version": "1.8.0",
                 "reset_flags": int(m.reset_flags),
                 "model": m.summary(),
@@ -2670,10 +2678,10 @@ class AdvisorEngine:
                 if len(pending) == 3:
                     job = pending[2]
                 else:
-                    _, model, game, mode, payload, actions = pending
+                    _, model, game, mode, payload, actions, search = pending
                     track = self.games.get(game)
                     job = Lookahead(model, parse_frame(payload), actions, mode,
-                                    track.history if track else None)
+                                    track.history if track else None, search=search)
                 result = job.step()
                 if result["more"]:
                     self._analysis = (req_id, self.model, job)
@@ -2713,7 +2721,9 @@ class AdvisorEngine:
             mode = header.get("lookahead")
             if (reply.get("ok") and isinstance(mode, str) and mode in MODES
                     and not reply.get("character_mismatch") and reply.get("actions")):
-                self._analysis = (header["id"], self.model, header["game"], mode, frame_bytes, reply["actions"])
+                search = header.get("combat_search") is True and search_eligible(reply)
+                self._analysis = (header["id"], self.model, header["game"], mode, frame_bytes,
+                                  reply["actions"], search)
             return reply
         if op == "list_models":
             if frame_bytes:
