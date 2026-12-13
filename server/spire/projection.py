@@ -266,6 +266,12 @@ class Macro(Board):
             amount = self.values(opt).get("Heal", 0)
             require(amount > 0)
             self.me[P.HP] = min(self.me[P.MAX_HP], self.me[P.HP] + amount)
+        elif kind == OptionKind.EVENT_OPTION:
+            # An ancient's displayed relic can be compared as inventory only.
+            # A text reference, a price or an unresolved event page is not a reward.
+            require(self.g[G.EVENT_FLAGS] & S.EventFlag.ANCIENT
+                    and opt[O.REF_TABLE] == T.RELICS and opt[O.PRICE] <= 0 and opt[O.VAR_CNT] == 0)
+            self.acquire(T.RELICS, opt[O.REF_ROW])
         elif kind in (OptionKind.SHOP_ENTRY, OptionKind.REWARD_ITEM, OptionKind.TREASURE_RELIC):
             if kind == OptionKind.SHOP_ENTRY:
                 require(0 <= opt[O.PRICE] <= self.me[P.GOLD])

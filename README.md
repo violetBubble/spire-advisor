@@ -24,6 +24,27 @@
 
 ---
 
+## Model lookahead / 模型分支推演
+
+**v1.9.0-coop.4** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
+
+| F11 模式 | 战斗预算 | 局外预算 | 战斗最多连续决策 / 抽样组 |
+|---|---:|---:|---:|
+| 关闭 Off | 0 | 0 | 0 |
+| 快速 Fast | 200 ms | 500 ms | 2 / 1 |
+| 均衡 Balanced（默认） | 500 ms | 1500 ms | 7 / 4 |
+| 深入 Deep | 2000 ms | 5000 ms | 12 / 16 |
+
+- **操作不变**。F9、F10、高亮和主列表使用上游原始输出，包括上游 UXGuard。推演走单独的请求和结果通道，模型先返回原推荐，F10 照常计时。新局面优先，已发出的一小批推理会先跑完，实际耗时可能略超预算。切换模式后从下一次请求生效。
+- **读数**。主列表百分比表示原模型的动作偏好。推演栏显示本机角色模型对假设局面的通关估值，和联机的团队概览分开。覆盖数为可展示分支数 / 可选动作数。F7 内的「一步」和「下回合」对应不同时间点，请比较同一时间点的数值。清场只表示当前战斗结束。
+- **敌方**。依次显示当前、下一轮、下两轮可见招式的格挡前总伤害和附加意图。多种招式显示可能范围及效果集合，`~` 代表条件或随机，`?` 代表信息不足。后两轮按当前状态分别预测，不保证同时发生。结束掉血取自上游当前回合计算。阶段转换、复活、眩晕阈值、爆炸等按可用的公开标记提示。
+- **战斗**。利用手牌消耗、目标预览、多段攻击、格挡、抽弃牌、部分状态、药水与充能球生成假设。后续动作由同一个模型在副本上选择。联机假定队友不再行动，队友实际行动后重新评估。未知抽牌从可见牌池抽样，敌人只使用上游公开的意图和 FORECAST 候选。推演不读取游戏种子、隐藏牌序或未揭晓的随机结果。
+- **稳定性**。多组假设下，只有都能到达下回合的可比分支参与「领先次数」。按界面精度并列时不计领先。没有足够可比数据时不显示次数。这个频次不能当作决策正确率或实测胜率。
+- **局外**。选牌与跳过、卡包、已知奖励、商店购买、删牌、升级、休息、公开的确定性预览等按相同地图和库存比较。打铁及商店删牌展示已评估目标的范围。同层估值不包含未结算的额外遗物触发。地图保持资源不变，按原模型下一站逐层展开可见路径，不提前确定问号房间的内容。
+- **覆盖边界**。复杂卡牌脚本、未公开的事件结局、尚未确定数值的敌人行动、特殊阶段及无法可靠模拟的组合可能只显示一步估值、公开提示或原推荐。预算耗尽也会留下未评估的分支。没有进行完整通关率对照实验。启用 `log_decisions` 可在决策日志的 `lookahead` 字段查看已返回的分支。
+
+**Display only.** F11 selects a time budget and F7 shows projected state values. The upstream policy, UXGuard, HUD ranking, highlights and F10 choice stay intact. Analysis is a separate, lower-priority series of requests. One in-flight batch can finish after the deadline. The projections use public observations, conditional enemy forecasts and sampled draws. Allies are held fixed. Unresolved effects can truncate a path. Compare values at the same horizon. The first-place count measures stability across matched scenarios. Its relationship to actual win rates has yet to be tested.
+
 ## Co-op Advisor / 联机顾问
 
 The co-op build **v1.9.0-coop.4** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
@@ -39,8 +60,8 @@ The co-op build **v1.9.0-coop.4** targets Slay the Spire 2 **v0.115.0**. The hos
 - The HUD, highlights and F10 use upstream actions, including upstream UXGuard. This branch removes local combat overrides and vote-based map reranking. Old guard settings are ignored.
 - 战斗和地图均保留上游推荐、概率及上游 UXGuard。旧版联机战斗修正设置已失效。F10 点击前仍会复核局面。
 
-- The co-op map shows a scrollable route to the act boss by default. Use **Co-op Route** in F11 settings to toggle the route. F6 controls action highlights.
-- 联机地图默认绘制到当前幕 Boss 的路线，预览时也可随地图滚动查看。F11 设置里的「联机路线」单独控制路线显示，F6 控制动作高亮。
+- The co-op map follows the upstream pick and extends it with projected choices as time permits. Use **Co-op Route** in F11 settings to toggle the route. F6 controls action highlights.
+- 联机地图从原推荐出发，随预算逐层延伸预览线，最长可到当前幕 Boss。F11 设置里的「联机路线」单独控制路线显示，F6 控制动作高亮。
 - The route beyond the next room is a visual preview only. F10 votes for the upstream recommendation.
 - 后续路线只作地图预览，F10 按上游推荐投票。
 - Each game client selects its model independently, including when two clients share one inference server.
@@ -216,7 +237,8 @@ Most timing & behavior settings can be adjusted live in-game via **`F11`** (or t
 | `custom_speed_presets` | `[]` | User-saved named timing templates (all 12 delay/scan values; managed in `F11` Settings) |
 | `hud_scale` / `hud_x` / `hud_y` / `start_visible` / `start_detailed` / `hud_collapsed` | `1.0` / `-1` / `132` / `true` / `false` / `false` | HUD scale (`0.65–1.80`), position, and initial / collapsed mini-pill state |
 | `highlight_key` / `detail_key` / `toggle_key` / `assist_key` / `autoplay_key` / `settings_key` | `F6` / `F7` / `F8` / `F9` / `F10` / `F11` | Hotkeys (Godot `Key` names) |
-| `show_coop_map_route` | `true` | Show the full co-op map route. Toggle it under **Co-op Route** in F11 settings. |
+| `lookahead` | `"balanced"` | Optional display-only analysis. Choose `off`, `fast`, `balanced` or `deep`. |
+| `show_coop_map_route` | `true` | Show the projected co-op map route. Toggle it under **Co-op Route** in F11 settings. |
 | `highlight_enabled` / `highlight_top_k` | `true` / `3` | On-screen UI highlight toggle & count |
 | `assist_click_enabled` | `false` | Opt-in gate for `F9` single-step assist click |
 | `autoplay_enabled` | `false` | Start with auto-play enabled (`F10` toggles live) |

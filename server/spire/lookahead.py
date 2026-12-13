@@ -48,7 +48,7 @@ class Lookahead:
             self.history.observe(source)
             self.sample = model.tok.encode_batch([source], sort=False).samples()[0]
         self.legal = [int(a["row"]) for a in actions if not a["banned"]]
-        self.roots = self.legal[:MAX_BATCH]
+        self.roots = self.legal
         self.report = dict(kind="combat" if self.combat else "route" if source.kind == S.Kind.MAP else "inventory",
                            legal=len(self.legal), budget_ms=self.budget, depth=0, scenarios=0, rows=[],
                            coop=source.n_seats > 1)
@@ -74,7 +74,6 @@ class Lookahead:
         self.reset()
         self.queue = []
         if not self.combat:
-            self.roots = self.legal
             board = Macro(source, model.vocab)
             nested = []
             for i in self.legal:
@@ -99,6 +98,7 @@ class Lookahead:
     def reset(self):
         self.frontier = [Path(i, self.source, i, self.history, self.sample) for i in self.roots]
         self.leaves = {}
+        self.continuations = []
         self.depth = 0
 
     def expired(self):
@@ -118,7 +118,9 @@ class Lookahead:
 
     def run_batch(self):
         projected, paths, states = [], [], []
-        for p in self.frontier:
+        layer = self.frontier[:MAX_BATCH]
+        self.frontier = self.frontier[MAX_BATCH:]
+        for p in layer:
             if self.expired():
                 return
             try:
@@ -137,7 +139,6 @@ class Lookahead:
             except (Unsupported, KeyError, IndexError, ValueError, OverflowError):
                 # No score is preferable to inventing the outcome of a prompt.
                 continue
-        self.frontier = []
         if not projected or self.expired():
             return
         before = time.monotonic()
@@ -147,8 +148,7 @@ class Lookahead:
         self.last_batch = time.monotonic() - before
         if self.expired():
             return
-        self.depth += 1
-        self.report["depth"] = max(self.report["depth"], self.depth)
+        self.report["depth"] = max(self.report["depth"], self.depth + 1)
         for j, (p, settled) in enumerate(paths):
             value = float(values[j])
             if not np.isfinite(value):
@@ -171,12 +171,12 @@ class Lookahead:
                 self.results[p.root] = dict(row=p.root, minimum=min(samples_for_option),
                                             maximum=max(samples_for_option), count=len(samples_for_option))
                 continue
-            if self.depth == 1 and not self.trial and p.frame is self.source:
+            if self.depth == 0 and not self.trial and p.frame is self.source:
                 self.results[p.root] = dict(row=p.root, value=value, next_turn=self.combat and settled)
             if settled:
                 self.leaves[p.root] = value
             else:
-                self.frontier.append(Path(p.root, projected[j], int(choices[j]), states[j][0], samples[j]))
+                self.continuations.append(Path(p.root, projected[j], int(choices[j]), states[j][0], samples[j]))
 
     def snapshot(self):
         # Only compare lines reaching the same horizon on exactly the same
@@ -213,13 +213,15 @@ class Lookahead:
             self.run_batch()
         else:
             self.finished = True
+        if not self.frontier:
+            self.depth += 1
+            self.frontier, self.continuations = self.continuations, []
         if not self.combat:
             if self.queue:
                 self.next_menu_batch()
             elif self.route_path is not None and not self.expired():
                 self.frontier = [self.route_path]
                 self.route_path = None
-                self.depth = max(self.depth, 1)
             else:
                 self.finished = True
         elif not self.frontier or self.depth >= self.depth_limit:

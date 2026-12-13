@@ -184,3 +184,36 @@ class TestCoopCombat(unittest.TestCase):
         self.assertEqual(report["compared"], 2)
         self.assertEqual(report["scenarios"], 3)
         self.assertEqual([r.get("first") for r in report["rows"]], [1, 1, None])
+
+    def test_many_targets_split_between_polls(self):
+        from test_server import _build_tiny_engine
+        from spire.lookahead import Lookahead, MAX_BATCH
+        engine = _build_tiny_engine(vocab=self.vocab, catalog=self.catalog, calc=True, forecast=True)
+        self.actions = np.repeat(self.actions[1:2], MAX_BATCH + 2, axis=0)
+        rows = [dict(row=i, banned=False) for i in range(len(self.actions))]
+        job = Lookahead(engine.model, self.frame(), rows, "deep")
+        before = job.step()
+        self.assertTrue(before["more"])
+        self.assertEqual(len(before["rows"]), MAX_BATCH)
+        after = job.step()
+        self.assertEqual(len(after["rows"]), len(self.actions))
+        self.assertEqual(after["depth"], 1)
+
+    def test_unknown_view_is_rejected(self):
+        self.g[S.G.VIEW_SEAT] = 0
+        with self.assertRaises(Unsupported):
+            Battle(self.frame(), self.vocab, self.catalog, 1)
+
+    def test_interrupted_job_cannot_reenter_the_policy(self):
+        from unittest.mock import patch
+        from test_server import _build_tiny_engine
+        eng = _build_tiny_engine(vocab=self.vocab, catalog=self.catalog, calc=True, forecast=True)
+        frame = self.frame()
+        request = dict(id=5, game="game", op="infer", lookahead="fast")
+        original = eng.handle_request(request, frame.payload)
+        with patch.object(eng.model, "forward_batch_with_trunk", side_effect=RuntimeError("test")):
+            self.assertFalse(eng.handle_request(dict(id=5, op="lookahead"), b"")["ok"])
+        self.assertEqual(original["actions"], eng.games["game"].last_response["actions"])
+        self.assertFalse(eng.handle_request(dict(id=5, op="lookahead"), b"")["ok"])
+        next_reply = eng.handle_request(dict(request, id=6, peek=True), frame.payload)
+        self.assertTrue(next_reply["ok"])
