@@ -54,6 +54,7 @@ from spire.tokenize import (
     history_width,
 )
 from spire.lookahead import Lookahead, MODES
+from spire.party import PartyRoute, eligible as party_eligible, recommend as party_recommend
 from spire.combat_search import eligible as search_eligible
 from spire.vocab import Catalog, Vocab, make_synthetic_catalog, make_synthetic_vocab
 from ux_guard import UXGuard, UXGuardDecision
@@ -2014,6 +2015,7 @@ class AdvisorEngine:
                 "ok": True,
                 "server": "advisor/1",
                 "team_win": True,
+                "party_decisions": 1,
                 "lookahead": 1,
                 "combat_search": 1,
                 "server_version": "1.8.0",
@@ -2616,18 +2618,18 @@ class AdvisorEngine:
         self._party_models.move_to_end(key)
         return cached
 
-    def _team_win(self, header: Mapping[str, Any], payload: bytes) -> dict[str, Any]:
-        """Value only. Never touch a session's pending action, history, bans, or selected model."""
-        sizes = header.get("sizes")
+    def _party_frames(self, sizes, payload: bytes, kind):
+        if kind not in (Kind.MAP, Kind.TREASURE):
+            raise ValueError("expected a party map or treasure decision")
         if (not isinstance(sizes, list) or not 2 <= len(sizes) <= 4
                 or not all(type(n) is int and n > 0 for n in sizes) or sum(sizes) != len(payload)):
-            raise ValueError("expected one public map frame per party seat")
+            raise ValueError("expected one public frame per party seat")
         frames = []
         offset = 0
         for seat, size in enumerate(sizes):
             frame = parse_frame(payload[offset:offset + size], verify_hashes=True)
             offset += size
-            if (not frame.is_obs or frame.elided or frame.kind != Kind.MAP or frame.gvals[G.IN_COMBAT]
+            if (not frame.is_obs or frame.elided or frame.kind != kind or frame.gvals[G.IN_COMBAT]
                     or frame.n_seats != len(sizes) or len(frame.table(Table.SEATS)) != len(sizes)
                     or frame.gvals[G.ACTING_SEAT] != seat or frame.gvals[G.VIEW_SEAT] != seat
                     or frame.gvals[G.VIEW_MODE] != schema_mod.ViewMode.SEAT
@@ -2642,7 +2644,31 @@ class AdvisorEngine:
                                              frames[0].table(Table.SEATS)[:, SeatCol.CHARACTER_ID]):
                 raise ValueError("party overviews disagree on characters")
             frames.append(frame)
+        return frames
 
+    def _party_choice(self, local, sizes, payload, header, actions):
+        frames = self._party_frames(sizes, payload, local.kind)
+        with self.lock:
+            self.refresh_character_ckpts()
+            models = []
+            for frame in frames:
+                role = self._extract_frame_character(frame, self.model.vocab)
+                dread = bool(self._extract_frame_is_dread(frame, self.model.vocab, header.get("game_mode")))
+                model = self._party_model(role, dread) if role else None
+                if (model is None or frame.vocab_hash not in model.accepted_vocab_hashes
+                        or int(frame.header[schema_mod.H.N_TABLES]) not in model.allowed_n_tables):
+                    return None, None
+                models.append(model)
+            decision = party_recommend(local, actions, frames, models)
+            mode = header.get("lookahead")
+            route = None
+            if local.kind == Kind.MAP and isinstance(mode, str) and mode in MODES:
+                route = PartyRoute(frames, models, decision["point"], MODES[mode][1])
+            return decision, route
+
+    def _team_win(self, header: Mapping[str, Any], payload: bytes) -> dict[str, Any]:
+        """Value only. Never touch a session's pending action, history, bans, or selected model."""
+        frames = self._party_frames(header.get("sizes"), payload, Kind.MAP)
         scores = []
         with self.lock:
             self.refresh_character_ckpts()
@@ -2678,10 +2704,10 @@ class AdvisorEngine:
                 if len(pending) == 3:
                     job = pending[2]
                 else:
-                    _, model, game, mode, payload, actions, search = pending
+                    _, model, game, mode, payload, actions, search, heals = pending
                     track = self.games.get(game)
                     job = Lookahead(model, parse_frame(payload), actions, mode,
-                                    track.history if track else None, search=search)
+                                    track.history if track else None, search=search, mend_heals=heals)
                 result = job.step()
                 if result["more"]:
                     self._analysis = (req_id, self.model, job)
@@ -2708,6 +2734,12 @@ class AdvisorEngine:
                 raise ValueError("op 'infer' requires 'id'")
             if "game" not in header:
                 raise ValueError("op 'infer' requires 'game'")
+            party_payload = b""
+            if "party_sizes" in header:
+                size = header.get("local_size")
+                if type(size) is not int or not 0 < size <= len(frame_bytes):
+                    raise ValueError("invalid local observation length")
+                frame_bytes, party_payload = frame_bytes[:size], frame_bytes[size:]
             reply = self.infer(
                 req_id=header["id"],
                 game=header["game"],
@@ -2718,12 +2750,24 @@ class AdvisorEngine:
                 peek=header.get("peek", False),
                 game_mode=header.get("game_mode"),
             )
+            route = None
+            if party_payload and reply.get("ok") and reply.get("actions") and party_eligible(reply):
+                try:
+                    party, route = self._party_choice(parse_frame(frame_bytes), header["party_sizes"],
+                                                      party_payload, header, reply["actions"])
+                    if party is not None:
+                        # Never mutate the local model's cached reply or tracker.
+                        reply = dict(reply, party=party)
+                except Exception as error:
+                    log.warning("Party decision unavailable, keeping local policy: %s", error)
             mode = header.get("lookahead")
-            if (reply.get("ok") and isinstance(mode, str) and mode in MODES
+            if route is not None:
+                self._analysis = (header["id"], self.model, route)
+            elif (reply.get("ok") and isinstance(mode, str) and mode in MODES
                     and not reply.get("character_mismatch") and reply.get("actions")):
                 search = header.get("combat_search") is True and search_eligible(reply)
                 self._analysis = (header["id"], self.model, header["game"], mode, frame_bytes,
-                                  reply["actions"], search)
+                                  reply["actions"], search, header.get("mend_heals"))
             return reply
         if op == "list_models":
             if frame_bytes:

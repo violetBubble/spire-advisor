@@ -308,7 +308,7 @@ class Macro(Board):
         self.g[G.ROOM_TYPE] = 0
         self.clear(S.ROUTE_TABLE, S.PUB_MAP_NODE_ODDS_TABLE)
 
-    def project(self, row, deck_index=None, catalog=None):
+    def project(self, row, deck_index=None, catalog=None, *, mend_heals=None):
         require(not self.g[G.IN_COMBAT])
         a = at(self.actions, row)
         verb, seat, table, src = map(int, a[:4])
@@ -325,6 +325,16 @@ class Macro(Board):
                     require(0 <= opt[O.PRICE] <= self.me[P.GOLD])
                     self.me[P.GOLD] -= opt[O.PRICE]
                 self.edit_deck(deck_index, self.deck_menu(row), catalog)
+            elif (self.src.kind == Kind.REST and opt[O.KIND] == OptionKind.REST_OPTION
+                  and name(self.v, "rest_option", opt[O.KEY_ID]) == "MEND"):
+                target = int(a[A.AUX])
+                require(not opt[O.FLAGS] & S.OptionFlag.LOCKED and self.src.n_seats > 1
+                        and target != seat and 0 <= target < self.src.n_seats
+                        and isinstance(mend_heals, list) and len(mend_heals) == self.src.n_seats)
+                ally = self.tables[T.SEATS][target]
+                heal = mend_heals[target]
+                require(ally[P.ALIVE] and type(heal) is int and heal > 0)
+                ally[P.HP] = min(int(ally[P.MAX_HP]), int(ally[P.HP]) + heal)
             else:
                 self.option(opt)
         elif verb == Verb.TRAVEL and table == T.MAP_NODES:

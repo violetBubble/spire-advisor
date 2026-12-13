@@ -34,10 +34,11 @@ class Path:
 
 
 class Lookahead:
-    def __init__(self, model, source, actions, mode, history=None, *, search=False):
+    def __init__(self, model, source, actions, mode, history=None, *, search=False, mend_heals=None):
         require(public(source) and mode in MODES)
         self.start = time.monotonic()
         self.model, self.source = model, source
+        self.mend_heals = mend_heals
         self.combat = bool(source.gvals[S.G.IN_COMBAT])
         settings = MODES[mode]
         self.budget = settings[0 if self.combat else 1]
@@ -112,7 +113,8 @@ class Lookahead:
 
     def transition(self, path):
         if not self.combat:
-            return Macro(path.frame, self.model.vocab).project(path.row, path.deck_index, self.model.catalog), True, None
+            return Macro(path.frame, self.model.vocab).project(
+                path.row, path.deck_index, self.model.catalog, mend_heals=self.mend_heals), True, None
         board = Battle(path.frame, self.model.vocab, self.model.catalog, self.trial * 1009 + self.depth)
         # Use identical sampled enemy plans and next-turn shuffle across
         # different-length candidate lines. Never use a save or game seed.

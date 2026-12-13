@@ -79,6 +79,7 @@ $requiredDistFiles = @(
     'server\spire\battle.py',
     'server\spire\lookahead.py',
     'server\spire\combat_search.py',
+    'server\spire\party.py',
     'server\spire\pile_forecast_v1.py',
     'server\spire\pile_forecast_v2.py',
     'server\spire\macro_obs_v1.py',
