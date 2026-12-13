@@ -1327,12 +1327,30 @@ public sealed class AdvisorLoop : IDisposable
             && _client.Hello?["lookahead"]?.GetValue<int>() == 1)
         {
             req.Header["lookahead"] = _analysisMode;
+            if (r.IsMultiplayer && d.Kind == DecisionKind.Rest && d.Actions.Exists(a =>
+                    a.Source.Object is MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption))
+            {
+                try
+                {
+                    var amounts = new JsonArray();
+                    foreach (var player in d.Episode.Run.Players)
+                        amounts.Add((int)MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption.GetHealAmount(player));
+                    req.Header["mend_heals"] = amounts;
+                }
+                catch (Exception error) { Log.Warn($"Mend preview unavailable: {error.Message}"); }
+            }
             if (_searchEnabled && _analysisMode is "balanced" or "deep" && r.State == ScanState.Ask
                 && d.Kind == DecisionKind.Combat && _client.Hello?["combat_search"]?.GetValue<int>() == 1)
             {
                 req.Header["combat_search"] = true;
                 _searchRequested = true;
             }
+        }
+        if (r.IsMultiplayer && d.Kind is DecisionKind.Map or DecisionKind.Treasure
+            && _client.Hello?["party_decisions"]?.GetValue<int>() == 1)
+        {
+            try { PartyDecision.Attach(req, _frames, d); }
+            catch (Exception error) { Log.Warn($"party decision unavailable: {error.Message}"); }
         }
         _client.Post(req);
         Log.Info($"decision #{_serial} {r.State} {d.Kind} actions={d.Actions.Count} prev={loggedPrev} peek={!advanceAsk} encode={_encodeMs:0.00}ms bytes={frame.Length}");
@@ -1416,7 +1434,8 @@ public sealed class AdvisorLoop : IDisposable
         }
         // End Turn remains legal even if a teammate just gave us cards, energy or block.
         // The scanner reuses its Decision object, so compare with the saved frame, not planned.
-        if (kind == DecisionKind.Combat && (current.State != _shownState
+        if (kind is DecisionKind.Combat or DecisionKind.Map or DecisionKind.Treasure or DecisionKind.Rest
+            && (current.State != _shownState
             || FrameSource.ContentHash(_frames.Encode(live, _lastEpisode, _step, _autoSteps)) != _lastHash))
         {
             return false;
@@ -1565,6 +1584,7 @@ public sealed class AdvisorLoop : IDisposable
             ["pwin"] = reply?["pwin"]?.DeepClone(),
             ["ux_guard_event"] = reply?["ux_guard_event"]?.DeepClone(),
             ["lookahead"] = _askedAnalysis?.DeepClone(),
+            ["party"] = reply?["party"]?.DeepClone(),
             ["top3"] = top,
             ["chosen"] = action,
             ["chosen_label"] = action >= 0 && action < _askedLabels.Count ? _askedLabels[action] : null,
@@ -1916,7 +1936,8 @@ public sealed class AdvisorLoop : IDisposable
             _hud.SetMetrics(Num(reply["value"]), inCombat ? Num(reply["hp_pred"]) : null, Num(reply["floors_pred"]), latency);
         }
         JsonArray acts = (JsonArray)reply["actions"]!;
-        // Collapse equivalent rows, keeping the reply's order so the HUD, highlight and automation agree.
+        // Keep the original probabilities for inspection. Mark the joint pick first.
+        int joint = acts.Count == 0 ? -1 : PartyDecision.Row(reply, (int)acts[0]!["row"]!);
         List<(HudRow row, int count, int first, int firstOrder)> merged = new List<(HudRow, int, int, int)>();
         for (int i = 0; i < acts.Count; i++)
         {
@@ -1925,7 +1946,7 @@ public sealed class AdvisorLoop : IDisposable
             string text = row < _shownLabels.Count ? _shownLabels[row] : "#" + row;
             double prob = (double)a["prob"]!, delta = (double)a["delta_logit"]!;
             bool banned = a["banned"]?.GetValue<bool>() == true;
-            int k = merged.FindIndex(m => m.row.Text == text && m.row.Banned == banned && Math.Abs(m.row.DeltaLogit - delta) < 1e-5);
+            int k = reply["party"] != null ? -1 : merged.FindIndex(m => m.row.Text == text && m.row.Banned == banned && Math.Abs(m.row.DeltaLogit - delta) < 1e-5);
             if (k >= 0)
             {
                 HudRow r0 = merged[k].row;
@@ -1933,7 +1954,7 @@ public sealed class AdvisorLoop : IDisposable
                 merged[k] = (r0, merged[k].count + 1, merged[k].first, merged[k].firstOrder);
                 continue;
             }
-            merged.Add((new HudRow { Text = text, Prob = prob, DeltaLogit = delta, Banned = banned }, 1, row, i));
+            merged.Add((new HudRow { Text = text, Prob = prob, DeltaLogit = delta, Banned = banned }, 1, row, row == joint ? -1 : i));
         }
         merged.Sort((x, y) =>
             x.row.Banned != y.row.Banned ? x.row.Banned.CompareTo(y.row.Banned) :
@@ -1986,6 +2007,11 @@ public sealed class AdvisorLoop : IDisposable
         {
             (summary, string detail) = LookaheadText.Format(_analysis, _shownLabels, Labels.Chinese);
             if (detail.Length > 0) footer = detail + "\n" + footer;
+        }
+        if (reply["party"] is JsonObject party)
+        {
+            summary = PartyDecision.Summary(party, Labels.Chinese);
+            footer = (Labels.Chinese ? "首项为团队建议，列表百分比为本机模型偏好。" : "Team pick first. Percentages show local policy.") + "\n" + footer;
         }
         _hud.SetRows(rows, extra, summary, footer);
         MarkOnGameUi(merged);

@@ -443,7 +443,7 @@ public static class RoomDecisions
     }
 
     /// <summary>
-    /// SpireHost.Driver.Rooms/Rest.cs RestHandler.Step (single seat: no MEND). Successes = the successful choices of this
+    /// MEND uses one action per teammate and the target seat in Aux. Successes = the successful choices of this
     /// visit, which RestSiteSynchronizer.ChooseOption records in the run history entry of this map point (:192).
     /// </summary>
     public static bool Rest(RunState run, Player player, int seat, RestContext context, Decision d)
@@ -455,11 +455,18 @@ public static class RoomDecisions
         d.Reset(DecisionKind.Rest, null, actingSeat: seat, context: context);
         for (int i = 0; i < options.Count; i++)
         {
-            if (!options[i].IsEnabled || options[i] is MendRestSiteOption)
+            if (!options[i].IsEnabled) continue;
+            var source = GameRef.OfRestOption(options[i], i);
+            if (options[i] is MendRestSiteOption)
             {
-                continue;
+                for (int target = 0; target < run.Players.Count; target++)
+                {
+                    Player ally = run.Players[target];
+                    if (target != seat && ally.Creature.IsAlive)
+                        d.Add(Verb.ChooseOption, seat, source, aux: target, payload: ally);
+                }
             }
-            d.Add(Verb.ChooseOption, seat, GameRef.OfRestOption(options[i], i));
+            else d.Add(Verb.ChooseOption, seat, source);
         }
         if (successes > 0 || options.Count == 0)
         {

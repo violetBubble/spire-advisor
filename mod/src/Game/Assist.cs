@@ -1,3 +1,4 @@
+using MegaCrit.Sts2.Core.Context;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -452,7 +453,7 @@ public static class Assist
             case DecisionKind.Event:
                 return Event(a);
             case DecisionKind.Rest:
-                return Rest(a);
+                return await Rest(a);
             case DecisionKind.Shop:
                 return await Shop(a);
             case DecisionKind.Treasure:
@@ -824,7 +825,7 @@ public static class Assist
         return true;
     }
 
-    private static bool Rest(LegalAction a)
+    private static async Task<bool> Rest(LegalAction a)
     {
         NRestSiteRoom? rest = NRun.Instance?.RestSiteRoom;
         if (rest == null || !GodotObject.IsInstanceValid(rest))
@@ -845,8 +846,38 @@ public static class Assist
         {
             return false;
         }
+        if (a.Source.RestOption is not MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption)
+        {
+            b.ForceClick();
+            return true;
+        }
+        // Use the same targeting manager as a manual click. The game synchronizes
+        // the choice and resolves healing, hooks and relics on both clients.
+        if (a.Payload is not Player ally || !ally.Creature.IsAlive
+            || LocalContext.IsMe(ally) || NTargetManager.Instance.IsInSelection) return false;
+        var character = rest.GetCharacterForPlayer(ally);
+        if (character == null || !GodotObject.IsInstanceValid(character)) return false;
+        var manager = NTargetManager.Instance;
         b.ForceClick();
-        return true;
+        for (int i = 0; i < 90; i++)
+        {
+            if (!GodotObject.IsInstanceValid(rest) || NRun.Instance?.RestSiteRoom != rest
+                || !GodotObject.IsInstanceValid(b) || !GodotObject.IsInstanceValid(manager)) return false;
+            if (manager.IsInSelection && b._executingOption)
+            {
+                if (!GodotObject.IsInstanceValid(character) || !ReferenceEquals(character.Player, ally)
+                    || !ally.Creature.IsAlive || !manager.AllowedToTargetNode(character))
+                {
+                    manager.CancelTargeting();
+                    return false;
+                }
+                manager.OnNodeHovered(character);
+                manager.FinishTargeting(false);
+                return true;
+            }
+            await Frames(1);
+        }
+        return false;
     }
 
     private static async Task<bool> Shop(LegalAction a)

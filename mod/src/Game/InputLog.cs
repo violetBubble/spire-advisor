@@ -17,6 +17,9 @@ using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.RestSite;
+using MegaCrit.Sts2.Core.Nodes.Multiplayer;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Runs;
@@ -53,6 +56,7 @@ public static class InputLog
         Patch(h, typeof(MapSelectionSynchronizer), nameof(MapSelectionSynchronizer.OnLocalPlayerVotedFor), nameof(PreMapVote));
         Patch(h, typeof(EventSynchronizer), nameof(EventSynchronizer.ChooseLocalOption), nameof(PreEventOption));
         Patch(h, typeof(RestSiteSynchronizer), nameof(RestSiteSynchronizer.ChooseLocalOption), nameof(PreRestOption));
+        Patch(h, typeof(NTargetManager), "FinishTargeting", nameof(PreTargetFinished));
         Patch(h, typeof(MerchantSynchronizer), nameof(MerchantSynchronizer.PurchaseLocalEntry), nameof(PrePurchase));
         Patch(h, typeof(RewardsSetSynchronizer), nameof(RewardsSetSynchronizer.SelectLocalReward), nameof(PreReward));
         Patch(h, typeof(RewardsSetSynchronizer), nameof(RewardsSetSynchronizer.SkipLocalRewardsSet), nameof(PreProceed));
@@ -125,6 +129,26 @@ public static class InputLog
     private static void PreMapVote(MapCoord coord) => Add(Verb.Travel, null, null, coord.row * 64 + coord.col);
 
     private static void PreEventOption(int index) => Add(Verb.ChooseOption, typeof(MegaCrit.Sts2.Core.Events.EventOption), null, index);
+
+    private static void PreTargetFinished(NTargetManager __instance, bool cancel)
+    {
+        if (Events.Count == 0) return;
+        InputEvent e = Events[^1];
+        if (e.Verb != Verb.ChooseOption || e.Source is not Type t
+            || t != typeof(MegaCrit.Sts2.Core.Entities.RestSite.RestSiteOption)) return;
+        if (cancel)
+        {
+            Events.RemoveAt(Events.Count - 1);
+            return;
+        }
+        e.Target = __instance.HoveredNode switch
+        {
+            NRestSiteCharacter character => character.Player,
+            NMultiplayerPlayerState state => state.Player,
+            _ => null
+        };
+        Events[^1] = e;
+    }
 
     private static void PreRestOption(int index) => Add(Verb.ChooseOption, typeof(MegaCrit.Sts2.Core.Entities.RestSite.RestSiteOption), null, index);
 
@@ -284,7 +308,9 @@ public static class InputLog
                 Verb.ChooseOption => e.Source is Type t
                     ? (t == typeof(ConfirmContext)
                         ? a.Source.Kind == RefKind.ConfirmChoice && a.Source.Index == e.Index
-                        : a.Source.Object != null && t.IsInstanceOfType(a.Source.Object) && a.Source.Index == e.Index)
+                        : a.Source.Object != null && t.IsInstanceOfType(a.Source.Object) && a.Source.Index == e.Index
+                            && (a.Source.Object is not MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption
+                                || (e.Target is Player && ReferenceEquals(e.Target, a.Payload))))
                     : ReferenceEquals(a.Source.Object, e.Source),
                 _ => false,
             };

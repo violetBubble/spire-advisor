@@ -181,7 +181,9 @@ public static class Labels
                 RestSiteOption o = a.Source.RestOption;
                 return o.OptionId switch
                 {
-                    "HEAL" => T("休息", "Rest"),
+                    "HEAL" => T("休息（自己回血）", "Rest (self)"),
+                    "MEND" when a.Payload is MegaCrit.Sts2.Core.Entities.Players.Player ally =>
+                        T($"疗愈 → {ally.Creature.Name}（{a.Aux + 1}号位）", $"Mend → {ally.Creature.Name} (P{a.Aux + 1})"),
                     "SMITH" => T("锻造 (升级)", "Smith"),
                     _ => Text(o.Title),
                 };

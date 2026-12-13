@@ -346,6 +346,7 @@ public sealed class RestContext
 /// </summary>
 public sealed class TreasureContext
 {
+    public bool PartyOverview;
     public MegaCrit.Sts2.Core.Rooms.TreasureRoom Room = null!;
 
     /// <summary>The relics offered by the opened chest (empty on the CHEST page and on the PROCEED-only page).</summary>

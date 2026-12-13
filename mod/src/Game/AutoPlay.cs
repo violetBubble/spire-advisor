@@ -474,6 +474,8 @@ public sealed class AutoPlay
                 return;
             }
             targetRow = (int)arr[0]!["row"]!;
+            if (multiplayer && d.Kind is DecisionKind.Map or DecisionKind.Treasure)
+                targetRow = SpireAdvisor.Advisor.PartyDecision.Row(reply, targetRow);
         }
 
         if (targetRow < 0 || targetRow >= d.Actions.Count)

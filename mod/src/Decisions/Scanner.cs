@@ -613,6 +613,14 @@ public sealed class Scanner
                 return false;
             }
             RoomDecisions.Treasure(room, TreasurePhase.Relic, relics, false, seat, _treasure, _d, allowSkip: !context.IsMultiplayer);
+            if (context.IsMultiplayer)
+            {
+                foreach (Player player in context.Run.Players)
+                {
+                    var vote = context.RunManager.TreasureRoomRelicSynchronizer.GetPlayerVote(player);
+                    _treasure.SeatVotes.Add(vote?.voteReceived == true ? vote.index ?? -1 : -1);
+                }
+            }
             return true;
         }
         if (node._proceedButtonState == NTreasureRoom.ProceedButtonState.Proceed)

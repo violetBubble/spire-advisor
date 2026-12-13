@@ -440,9 +440,9 @@ public sealed partial class ObsEncoder
             // the votes). The seat whose own screen is being asked has the frame's kind. Single-seat frames keep 0 here.
             for (int s = 0; s < _nSeats; s++)
             {
-                if (_d?.Context is MapContext { PartyOverview: true })
+                if (_d?.Context is MapContext { PartyOverview: true } or TreasureContext { PartyOverview: true })
                 {
-                    g[Gl.SeatScreen0 + s] = (int)DecisionKind.Map;
+                    g[Gl.SeatScreen0 + s] = (int)kind;
                     g[Gl.SeatStatus0 + s] = 0;
                     continue;
                 }
