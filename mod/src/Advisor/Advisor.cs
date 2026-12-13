@@ -86,6 +86,8 @@ public sealed class AdvisorLoop : IDisposable
     private JsonObject? _reply;
     private JsonObject? _analysis, _askedAnalysis;
     private string _analysisMode = "";
+    private bool _searchEnabled, _searchRequested;
+    private double _searchUntil;
     private double? _runPwin;
     private double _encodeMs;
 
@@ -206,11 +208,13 @@ public sealed class AdvisorLoop : IDisposable
         _settings.Changed = () =>
         {
             _autoPlay.ApplyConfig(_cfg);
-            if (_analysisMode != _cfg.Lookahead)
+            if (_analysisMode != _cfg.Lookahead || _searchEnabled != _cfg.CombatSearch)
             {
                 _client.CancelAnalysis();
                 _analysis = null;
                 _analysisMode = _cfg.Lookahead;
+                _searchEnabled = _cfg.CombatSearch;
+                _searchRequested = false;
             }
             _marks.Enabled = _cfg.HighlightEnabled;
             _topBarWinRate.Enabled = _cfg.ShowTopbarWinrate;
@@ -1317,10 +1321,18 @@ public sealed class AdvisorLoop : IDisposable
         _analysis = null;
         if (d.Kind == DecisionKind.Map) _marks.SetMapRoute(null);
         _analysisMode = _cfg.Lookahead;
+        _searchEnabled = _cfg.CombatSearch;
+        _searchRequested = false;
         if (_analysisMode != "off" && (r.State == ScanState.Ask || d.Kind == DecisionKind.Map)
             && _client.Hello?["lookahead"]?.GetValue<int>() == 1)
         {
             req.Header["lookahead"] = _analysisMode;
+            if (_searchEnabled && _analysisMode is "balanced" or "deep" && r.State == ScanState.Ask
+                && d.Kind == DecisionKind.Combat && _client.Hello?["combat_search"]?.GetValue<int>() == 1)
+            {
+                req.Header["combat_search"] = true;
+                _searchRequested = true;
+            }
         }
         _client.Post(req);
         Log.Info($"decision #{_serial} {r.State} {d.Kind} actions={d.Actions.Count} prev={loggedPrev} peek={!advanceAsk} encode={_encodeMs:0.00}ms bytes={frame.Length}");
@@ -1356,14 +1368,40 @@ public sealed class AdvisorLoop : IDisposable
     private static bool SameReference(GameRef a, GameRef b) =>
         a.Kind == b.Kind && a.Index == b.Index && ReferenceEquals(a.Object, b.Object);
 
-    internal bool TryApplyCoopAutoplay(Decision planned, int row)
+    // Autoplay may use a completed comparison. Keep the upstream reply intact
+    // for the HUD, manual assist, history and attribution of the actual input.
+    internal bool ResolveCombatSearch(int original, out int row)
+    {
+        row = original;
+        if (!_searchRequested || !_cfg.CombatSearch || !_client.Connected || _modelSwitching
+            || _shownKind != DecisionKind.Combat || _shownState != ScanState.Ask || _shownMapPeek
+            || AskReply is not JsonObject reply || reply["ux_guard_event"] != null)
+            return true;
+        if (_analysis == null || _analysis["more"]?.GetValue<bool>() == true)
+            return _clock.Elapsed.TotalMilliseconds >= _searchUntil;
+        if (_analysis["id"]?.GetValue<long>() == _serial && _analysis["more"]?.GetValue<bool>() == false
+            && _analysis["search"] is JsonObject search && (string?)search["reason"] == "consistent"
+            && search["original"]?.GetValue<int>() == original && search["sweeps"]?.GetValue<int>() >= 2
+            && search["choice"] is JsonValue value && value.TryGetValue(out int candidate)
+            && candidate >= 0 && candidate < _shownActions.Count && candidate != original
+            && reply["actions"] is JsonArray actions && actions.Any(a => a?["row"]?.GetValue<int>() == candidate
+                && a?["banned"]?.GetValue<bool>() == false))
+        {
+            row = candidate;
+        }
+        return true;
+    }
+
+    internal bool TryApplyCoopAutoplay(Decision planned, int row) => TryApplyChecked(planned, row, true);
+
+    internal bool TryApplyChecked(Decision planned, int row, bool coop)
     {
         LegalAction action = planned.Actions[row];
         DecisionKind kind = planned.Kind;
         int subKind = planned.SubKind;
         RunContext episode = planned.Episode;
         ScanResult current = _scanner.Scan();
-        if (!current.IsMultiplayer || current.State is ScanState.NoRun or ScanState.Busy)
+        if (current.IsMultiplayer != coop || current.State is ScanState.NoRun or ScanState.Busy)
         {
             return false;
         }
@@ -1381,7 +1419,7 @@ public sealed class AdvisorLoop : IDisposable
             return false;
         }
         // A teammate's card or potion can still be resolving before its effects appear in the frame.
-        if (action.Verb == Verb.EndTurn && episode.HasTeammateActionsOnly()
+        if (coop && action.Verb == Verb.EndTurn && episode.HasTeammateActionsOnly()
             && !episode.HasTeammateActionsOnly(choicesOnly: true))
         {
             return false;
@@ -1391,7 +1429,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             return false;
         }
-        return Game.Assist.TryApply(live, liveRow, allowCoop: true);
+        return Game.Assist.TryApply(live, liveRow, allowCoop: coop);
     }
 
     private void ResolvePrevious(ScanResult now)
@@ -1616,6 +1654,7 @@ public sealed class AdvisorLoop : IDisposable
         _serverError = "";
         _shownSerial = serial;
         _reply = reply;
+        _searchUntil = _clock.Elapsed.TotalMilliseconds + (_analysisMode == "deep" ? 2000 : 500);
         if (Num(reply["pwin"]) is double pwin && double.IsFinite(pwin))
         {
             _runPwin = Math.Clamp(pwin, 0, 1);

@@ -277,7 +277,7 @@ public sealed class SettingsPanel : IDisposable
         var analysisRow = new HFlowContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         analysisRow.AddThemeConstantOverride("h_separation", (int)(6 * _scale));
         body.AddChild(analysisRow);
-        MakeLabel(analysisRow, zh ? "分支推演 · 仅供参考" : "Lookahead · display only", 12, Hud.Muted);
+        MakeLabel(analysisRow, zh ? "分支推演" : "Lookahead", 12, Hud.Muted);
         foreach (var (mode, title) in new[] {
             ("off", zh ? "关闭" : "Off"), ("fast", zh ? "快速" : "Fast"),
             ("balanced", zh ? "均衡" : "Balanced"), ("deep", zh ? "深入" : "Deep") })
@@ -285,6 +285,11 @@ public sealed class SettingsPanel : IDisposable
             AddChoicePill(analysisRow, title, () => _cfg.Lookahead == mode,
                 () => { _cfg.Lookahead = mode; NotifyChanged(immediateSave: true); });
         }
+
+        AddTogglePill(analysisRow, zh ? $"战斗树搜索（实验 · {cfg.AutoplayKey} 均衡/深入）" : $"Combat search (beta · {cfg.AutoplayKey} Balanced/Deep)",
+            () => _cfg.CombatSearch,
+            v => { _cfg.CombatSearch = v; NotifyChanged(immediateSave: true); },
+            expand: false);
 
         // ---- Section 1: Model Selection (Auto / Manual) ----
         _modelAutoActiveStyle = MakeStyle(new Color(Hud.Good, 0.20f), new Color(Hud.Good, 0.82f), 6, 8, 4);

@@ -525,6 +525,14 @@ public sealed class AutoPlay
             return;
         }
 
+        // Keep the timer and duplicate click guard tied to the observation.
+        // A later search result must not restart the delay or trigger a second click.
+        int originalRow = targetRow;
+        if (!isAuto && d.Kind == DecisionKind.Combat && !loop.ResolveCombatSearch(originalRow, out targetRow))
+            return;
+        bool searched = targetRow != originalRow;
+        if (searched) _plannedLabel = Labels.Of(d, targetRow);
+
         // Shop / Fake Merchant UX: always open the inventory first (even when leaving without buying)
         // so items & highlight box are visible and purchases never happen from outside the UI.
         if (d.Kind == DecisionKind.Shop && TryOpenShopInventoryFor(d.Actions[targetRow].Verb))
@@ -563,9 +571,10 @@ public sealed class AutoPlay
             ? new CoopTurnResume(d.Episode) : null;
         bool applied = multiplayer
             ? loop.TryApplyCoopAutoplay(d, targetRow)
-            : Assist.TryApply(d, targetRow);
+            : searched ? loop.TryApplyChecked(d, targetRow, false) : Assist.TryApply(d, targetRow);
         if (applied)
         {
+            if (searched) Log.Info($"combat search applied: row {originalRow} -> {targetRow}");
             if (kind != DecisionKind.CardSelect) _endedTurn = ending;
             Log.Info($"autoplay click: {kind}{(isAuto ? "/auto" : "")} -> {_plannedLabel}");
         }

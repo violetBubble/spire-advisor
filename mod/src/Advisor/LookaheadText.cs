@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 
 namespace SpireAdvisor.Advisor;
 
-/// <summary>The only consumer of projection scores. No reference to actions, highlights or F10.</summary>
+/// <summary>Show the independent projection and any candidate for autoplay.</summary>
 internal static class LookaheadText
 {
     private static string Effect(string key, bool zh) => !zh ? key : key switch
@@ -67,6 +67,14 @@ internal static class LookaheadText
         if (report["more"]?.GetValue<bool>() == true) summary += " …";
         var lines = new List<string>();
         string basis = zh ? "仅供参考" : "Display only";
+        if (report["search"] is JsonObject search)
+        {
+            basis = zh ? $"树搜索 · {search["sweeps"]} 组" : $"MCTS · {search["sweeps"]} sweeps";
+            if (search["choice"] is JsonValue choice && choice.TryGetValue(out int row) && row >= 0 && row < labels.Count)
+                summary = (zh ? "自动候选 → " : "Autoplay → ") + labels[row] + " · " + summary;
+            else if (report["more"]?.GetValue<bool>() == false)
+                basis += zh ? " · 保留原推荐" : " · Keep policy";
+        }
         if (combat && (bool)report["coop"]!) basis += zh ? " · 假设队友不再行动" : " · Allies hold";
         lines.Add($"{basis} · {report["elapsed_ms"]} ms");
         if (report["compared"] is JsonValue compared)
