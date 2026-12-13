@@ -161,7 +161,10 @@ public sealed partial class ObsEncoder
         _d = d;
         _nSeats = _run.Players.Count;
         CombatManager cm = CombatManager.Instance;
-        _inCombat = cm.IsInProgress && _run.CurrentRoom is CombatRoom;
+        // A party overview must never read another player's combat piles, even if
+        // the map is being valued in the middle of combat.
+        _inCombat = d?.Context is not MapContext { PartyOverview: true }
+            && cm.IsInProgress && _run.CurrentRoom is CombatRoom;
         _cs = _inCombat ? ((CombatRoom)_run.CurrentRoom!).CombatState : null;
         _hasUpgradePreview = false;
         _hasTargetPreview = false;
@@ -437,6 +440,12 @@ public sealed partial class ObsEncoder
             // the votes). The seat whose own screen is being asked has the frame's kind. Single-seat frames keep 0 here.
             for (int s = 0; s < _nSeats; s++)
             {
+                if (_d?.Context is MapContext { PartyOverview: true })
+                {
+                    g[Gl.SeatScreen0 + s] = (int)DecisionKind.Map;
+                    g[Gl.SeatStatus0 + s] = 0;
+                    continue;
+                }
                 g[Gl.SeatScreen0 + s] = _d != null && s == actingSeat ? (int)kind : (int)_ctx.SeatScreen(s);
                 g[Gl.SeatStatus0 + s] = _ctx.SeatStatusBits(s);
             }

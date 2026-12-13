@@ -17,6 +17,7 @@ import time
 import types
 import typing
 import zipfile
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, Sequence
@@ -1475,6 +1476,7 @@ class AdvisorEngine:
         self.ux_guard_enabled = bool(ux_guard)
         self.ux_guard = UXGuard(self.model.vocab, schema_mod, catalog=self.model.catalog)
         self.games: dict[str, GameTrackers] = {}
+        self._party_models: OrderedDict[tuple, LoadedModel] = OrderedDict()
 
     @property
     def auto_switch_models(self) -> bool:
@@ -1541,6 +1543,7 @@ class AdvisorEngine:
         inst.ux_guard_enabled = bool(ux_guard)
         inst.ux_guard = UXGuard(model.vocab, schema_mod, catalog=model.catalog)
         inst.games = {}
+        inst._party_models = OrderedDict()
         return inst
 
     def new_session(self) -> "AdvisorEngine":
@@ -1558,6 +1561,7 @@ class AdvisorEngine:
         session.vocab_dir = self.vocab_dir
         # The default model shares a score-capture hook and can be moved to CPU on fallback.
         session.lock = self.lock
+        session._party_models = self._party_models
         return session
 
     def _search_dirs(self) -> list[Path]:
@@ -2000,6 +2004,7 @@ class AdvisorEngine:
             return {
                 "ok": True,
                 "server": "advisor/1",
+                "team_win": True,
                 "server_version": "1.8.0",
                 "reset_flags": int(m.reset_flags),
                 "model": m.summary(),
@@ -2585,8 +2590,78 @@ class AdvisorEngine:
                     state.pending_recommended = None
                 raise
 
+    def _party_model(self, character: str, dread: bool) -> LoadedModel | None:
+        """Use the same per-role checkpoint on each client, independently of manual policy selection."""
+        path = (self.dread_char_ckpts if dread else self.char_ckpts).get(character)
+        current = self.model
+        if path is None or path == current.ckpt_path:
+            return current if (current.effective_character == character and current.is_dread == dread) else None
+        key = (path, _file_stat_sig(path), current.weights, current.requested_rules_mode, str(current.device))
+        cached = self._party_models.get(key)
+        if cached is None:
+            cached = load_model(path, device=current.device, weights=current.weights,
+                                rules_mode=current.requested_rules_mode, vocab_dir=self.vocab_dir)
+            if cached.effective_character != character or cached.is_dread != dread:
+                return None
+            self._party_models[key] = cached
+            # All connections share one bounded cache and the same inference lock.
+            if len(self._party_models) > 4:
+                self._party_models.popitem(last=False)
+        self._party_models.move_to_end(key)
+        return cached
+
+    def _team_win(self, header: Mapping[str, Any], payload: bytes) -> dict[str, Any]:
+        """Value only. Never touch a session's pending action, history, bans, or selected model."""
+        sizes = header.get("sizes")
+        if (not isinstance(sizes, list) or not 2 <= len(sizes) <= 4
+                or not all(type(n) is int and n > 0 for n in sizes) or sum(sizes) != len(payload)):
+            raise ValueError("expected one public map frame per party seat")
+        frames = []
+        offset = 0
+        for seat, size in enumerate(sizes):
+            frame = parse_frame(payload[offset:offset + size], verify_hashes=True)
+            offset += size
+            if (not frame.is_obs or frame.elided or frame.kind != Kind.MAP or frame.gvals[G.IN_COMBAT]
+                    or frame.n_seats != len(sizes) or len(frame.table(Table.SEATS)) != len(sizes)
+                    or frame.gvals[G.ACTING_SEAT] != seat or frame.gvals[G.VIEW_SEAT] != seat
+                    or frame.gvals[G.VIEW_MODE] != schema_mod.ViewMode.SEAT
+                    or frame.vocab_hash not in self.model.accepted_vocab_hashes
+                    or frame.flags & schema_mod.FrameFlag.OVERFLOW or frame.n_actions < 1
+                    or (frame.table(Table.CARDS)[:, schema_mod.CardCol.ZONE] != schema_mod.Zone.DECK).any()):
+                raise ValueError("invalid party overview")
+            if frames and any(frame.gvals[k] != frames[0].gvals[k] for k in
+                              (G.TOTAL_FLOOR, G.ACT_INDEX, G.CUR_ROW, G.CUR_COL, G.GAME_MODE)):
+                raise ValueError("party overviews disagree on location")
+            if frames and not np.array_equal(frame.table(Table.SEATS)[:, SeatCol.CHARACTER_ID],
+                                             frames[0].table(Table.SEATS)[:, SeatCol.CHARACTER_ID]):
+                raise ValueError("party overviews disagree on characters")
+            frames.append(frame)
+
+        scores = []
+        with self.lock:
+            self.refresh_character_ckpts()
+            for frame in frames:
+                character = self._extract_frame_character(frame, self.model.vocab)
+                if not character:
+                    continue
+                dread = bool(self._extract_frame_is_dread(frame, self.model.vocab, header.get("game_mode")))
+                try:
+                    model = self._party_model(character, dread)
+                    if (model is None or frame.vocab_hash not in model.accepted_vocab_hashes
+                            or int(frame.header[schema_mod.H.N_TABLES]) not in model.allowed_n_tables):
+                        continue
+                    _, _, pwin, _ = model.forward_batch_with_trunk([frame], want_g=False)
+                    scores.append(float(pwin[0]))
+                except Exception as exc:
+                    # A damaged auxiliary checkpoint must not interrupt the active policy or other seats.
+                    log.warning("party estimate skipped %s: %s", character, exc)
+        return {"ok": True, "op": "team_win", "id": header.get("id"), "covered": len(scores),
+                "pwin": sum(scores) / len(scores) if scores else None}
+
     def handle_request(self, header: Mapping[str, Any], frame_bytes: bytes) -> dict[str, Any]:
         op = header.get("op")
+        if op == "team_win":
+            return self._team_win(header, frame_bytes)
         if op == "hello":
             if frame_bytes:
                 raise ValueError(f"op 'hello' takes no frame bytes, got {len(frame_bytes)}")

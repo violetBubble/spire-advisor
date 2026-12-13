@@ -369,7 +369,7 @@ public sealed class AdvisorLoop : IDisposable
             CheckReconnect();
             PollControlReplies();
             PollReply();
-            if (!_client.Connected && _runPwin.HasValue)
+            if (!_client.Connected && (_runPwin.HasValue || _coopWinRate.HasOverview))
             {
                 ClearWinRate();
                 if (LastScan?.IsMultiplayer == true)
@@ -496,7 +496,7 @@ public sealed class AdvisorLoop : IDisposable
         _lastHash = 0;
         _reply = null;
         _serverError = "";
-        if (_runPwin.HasValue)
+        if (_runPwin.HasValue || _coopWinRate.HasOverview)
         {
             ClearWinRate();
         }
@@ -764,6 +764,11 @@ public sealed class AdvisorLoop : IDisposable
             if (reply == null)
             {
                 return;
+            }
+            if (_coopWinRate.HandleOverview(cserial, reply))
+            {
+                UpdateWinRateDisplay();
+                continue;
             }
             if (reply["ok"]?.GetValue<bool>() != true)
             {
@@ -1120,6 +1125,10 @@ public sealed class AdvisorLoop : IDisposable
             _autoPlayWarning = "";
         }
         _coopWinRate.Refresh(_scanner.Context);
+        if (r.State != ScanState.Busy || r.Note is nameof(NotReady.ReadyToEndTurn) or "waiting for teammates")
+        {
+            _coopWinRate.RequestOverview(_client, _frames, nowMs, ref _controlSerial);
+        }
         UpdateWinRateDisplay();
         if (r.State == ScanState.Busy)
         {
@@ -1342,6 +1351,12 @@ public sealed class AdvisorLoop : IDisposable
         // The scanner reuses its Decision object, so compare with the saved frame, not planned.
         if (kind == DecisionKind.Combat && (current.State != _shownState
             || FrameSource.ContentHash(_frames.Encode(live, _lastEpisode, _step, _autoSteps)) != _lastHash))
+        {
+            return false;
+        }
+        // A teammate's card or potion can still be resolving before its effects appear in the frame.
+        if (action.Verb == Verb.EndTurn && episode.HasTeammateActionsOnly()
+            && !episode.HasTeammateActionsOnly(choicesOnly: true))
         {
             return false;
         }

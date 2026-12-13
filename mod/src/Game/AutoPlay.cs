@@ -38,6 +38,7 @@ public sealed class AutoPlay
 {
     private bool _enabled;
     private RunState? _enabledCoopRun;
+    private CoopTurnResume? _endedTurn;
 
     private static RunState? ActiveCoopRun => RunManager.Instance is { IsInProgress: true, HasRunEnded: false } manager
         && manager.DebugOnlyGetState() is { } run && RunContext.FindLocalSeat(run, isMultiplayer: true) >= 0
@@ -166,6 +167,7 @@ public sealed class AutoPlay
 
     public void ResetPending()
     {
+        _endedTurn = null;
         _pendingSig = 0;
         _plannedLabel = "";
         _gameOverSeenMs = -1;
@@ -349,6 +351,7 @@ public sealed class AutoPlay
             loop.RequestImmediateScan();
             if (Assist.Failed > _failedBeforeExec)
             {
+                _endedTurn = null;
                 _consecutiveFailures++;
                 _lastAttemptCountedFailure = true;
                 if (_consecutiveFailures >= 5)
@@ -409,6 +412,21 @@ public sealed class AutoPlay
         if (scan == null || scan.State is ScanState.NoRun or ScanState.Busy)
         {
             _pendingSig = 0;
+            if (scan?.State == ScanState.NoRun || !multiplayer)
+            {
+                _endedTurn = null;
+            }
+            else if (_endedTurn != null && scan is { IsMultiplayer: true, Note: nameof(NotReady.ReadyToEndTurn) })
+            {
+                // Check once per fresh scan, not once per rendered frame.
+                _lastExecScanGen = loop.ScanGeneration;
+                if (_endedTurn.TryResume())
+                {
+                    _endedTurn = null;
+                    _lastExecSig = 0;
+                    loop.RequestImmediateScan();
+                }
+            }
             return;
         }
 
@@ -540,11 +558,15 @@ public sealed class AutoPlay
         _lastHumanMouseMoveMs = -10000;
         _lastClearedHoverControl = null;
         DecisionKind kind = d.Kind;
+        CoopTurnResume? ending = multiplayer && kind == DecisionKind.Combat && d.Actions[targetRow].Verb == Verb.EndTurn
+            && d.Episode.LocalPlayer.PlayerCombatState != null
+            ? new CoopTurnResume(d.Episode) : null;
         bool applied = multiplayer
             ? loop.TryApplyCoopAutoplay(d, targetRow)
             : Assist.TryApply(d, targetRow);
         if (applied)
         {
+            if (kind != DecisionKind.CardSelect) _endedTurn = ending;
             Log.Info($"autoplay click: {kind}{(isAuto ? "/auto" : "")} -> {_plannedLabel}");
         }
         else

@@ -27,6 +27,9 @@ public sealed class MapContext
 {
     public ActMap Map = null!;
 
+    /// <summary>Value-only projection of public run state, never a travel request.</summary>
+    public bool PartyOverview;
+
     /// <summary>Points the real UI would mark Travelable (NMapScreen.RecalculateTravelability), canonical (row, col) order.</summary>
     public readonly List<MapPoint> Travelable = new List<MapPoint>(8);
 

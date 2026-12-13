@@ -340,7 +340,7 @@ public sealed partial class ObsEncoder
         int potOddsScaled = Math.Clamp((int)MathF.Round(potOddsRaw * 10000f, MidpointRounding.AwayFromZero), -30000, 30000);
 
         // ---- I-13b: PublicCardRarityOffset (STRICTLY 0-LEAK on unopened CardReward!) ----
-        bool cardRarityMasked = HasUnopenedCardRewardForSeat(seat);
+        bool cardRarityMasked = _d?.Context is MapContext { PartyOverview: true } || HasUnopenedCardRewardForSeat(seat);
         int cardRarityScaled;
         if (cardRarityMasked)
         {

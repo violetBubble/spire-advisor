@@ -2894,6 +2894,76 @@ class TestSixRoleMechAndCalc4(unittest.TestCase):
         self.assertEqual(float(sd[SR_ROLE_EMB_KEY][6:8].min()), 1.0)  # original untouched
 
 
+class TestPartyWin(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.vocab = Vocab.load(_REPO_DIR / "vocab" / "vocab.json")
+        cls.catalog = Catalog.load(_REPO_DIR / "vocab" / "catalog.json", cls.vocab)
+
+    def frame(self, seat, roles=("IRONCLAD", "SILENT"), *, floor=6, private=False):
+        seats = [(i, self.vocab.id("character", role), 0) for i, role in enumerate(roles)]
+        actions = np.array([[S.Verb.TRAVEL, seat, S.Table.MAP_NODES, 0, -1, 0, 0]], dtype=np.int32)
+        return _pack_obs_frame(
+            vocab_hash=self.vocab.hash, catalog_hash=self.catalog.hash, seats=seats, floor=floor,
+            creatures=[], map_nodes=1, kind=S.Kind.MAP, in_combat=False,
+            cards=[(S.Zone.HAND if private else S.Zone.DECK, 0, 1, self.vocab.id("card", "STRIKE_IRONCLAD"), 0)],
+            global_overrides={S.G.VIEW_MODE: S.ViewMode.SEAT, S.G.VIEW_SEAT: seat, S.G.ACTING_SEAT: seat},
+            table_overrides={S.Table.ACTIONS: actions},
+        )
+
+    @staticmethod
+    def value(engine, *frames):
+        return engine.handle_request({"op": "team_win", "sizes": list(map(len, frames))}, b"".join(frames))
+
+    def engine(self, role):
+        engine = _build_tiny_engine(name=role, vocab=self.vocab, catalog=self.catalog)
+        engine.model.character = role
+        return engine
+
+    def test_equal_weight_per_seat_and_no_policy_changes(self):
+        host = self.engine("IRONCLAD")
+        guest = self.engine("SILENT")
+        self.assertTrue(host.hello()["team_win"])
+        roles = ("IRONCLAD", "SILENT", "SILENT")
+        frames = [self.frame(i, roles) for i in range(len(roles))]
+        with mock.patch.object(host.model, "forward_batch_with_trunk", return_value=([], [], [0.8], None)), \
+             mock.patch.object(guest.model, "forward_batch_with_trunk", return_value=([], [], [0.2], None)):
+            for local, other in [(host, guest), (guest, host)]:
+                local.char_ckpts[other.model.character] = other.model.ckpt_path
+                original = local.model
+                state = local._get_game("local")
+                pending = state.pending_frame = parse_frame(frames[0])
+                with mock.patch("infer.load_model", return_value=other.model) as load:
+                    result = self.value(local, *frames)
+                    self.assertAlmostEqual(result["pwin"], 0.4)
+                    self.assertEqual(result["covered"], 3)
+                    self.assertAlmostEqual(self.value(local, *frames)["pwin"], 0.4)
+                    load.assert_called_once()
+                self.assertIs(local.model, original)
+                self.assertIs(local._get_game("local").pending_frame, pending)
+                self.assertEqual(list(local.games), ["local"])
+
+    def test_missing_weights_and_same_class(self):
+        engine = self.engine("IRONCLAD")
+        partial = self.value(engine, self.frame(0), self.frame(1))
+        self.assertEqual(partial["covered"], 1)
+        self.assertTrue(0 <= partial["pwin"] <= 1)
+        roles = ("IRONCLAD",) * 4
+        self.assertEqual(self.value(engine, *(self.frame(i, roles) for i in range(4)))["covered"], 4)
+        missing = self.value(self.engine("DEFECT"), self.frame(0), self.frame(1))
+        self.assertIsNone(missing["pwin"])
+        self.assertEqual(missing["covered"], 0)
+
+    def test_reject_mismatched_or_private_views(self):
+        engine = self.engine("IRONCLAD")
+        for other in [self.frame(0), self.frame(1, floor=9), self.frame(1, private=True),
+                      self.frame(1, ("IRONCLAD", "DEFECT"))]:
+            with self.assertRaises(ValueError):
+                self.value(engine, self.frame(0), other)
+        with self.assertRaises(ValueError):
+            self.value(engine, self.frame(0))
+
+
 class TestManualSelectAndMismatch(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

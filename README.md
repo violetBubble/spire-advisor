@@ -26,12 +26,16 @@
 
 ## Co-op Advisor / 联机顾问
 
-The co-op build **v1.9.0-coop.2** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
+The co-op build **v1.9.0-coop.3** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
 
-联机版 **v1.9.0-coop.2** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
+联机版 **v1.9.0-coop.3** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
 
-- The HUD, collapsed display and top bar default to the local **team win estimate**. Hover to inspect each seat or click to select one. **Resource impact** measures the change in percentage points (pp) relative to replacing that seat's HP, potions and gold score with the other players' mean. It excludes damage, support and play quality. Estimates may vary by client.
-- HUD、折叠条和游戏顶栏默认显示本机估算的**团队胜率**。悬浮可查看各席位，点击可切换到**资源影响**。固定模型基准，用其余队友的平均资源分替代该席位的分数，再比较团队估值。例如当前估值 62%，替代后 60%，显示 `+2.0 pp`（高 2 个百分点）。资源分只看血量比例、药水数量和金币，不衡量输出、支援或操作水平。各端估值可能不同。
+- **Team win** averages one estimate per supported seat on a shared view of the map, decks, relics, HP, potions and gold. Each role uses its matching checkpoint. Current hands, private choices and tactical combat state are excluded. This is a run-level estimate with no co-op calibration. The local character model still chooses actions.
+- **团队胜率**按席位等权平均。每个席位由对应角色的模型根据公开地图、牌组、遗物、血量、药水和金币估算。重复角色也分席位计算。这里估的是整局通关前景，不计手牌、私人选项和本回合攻防，尚未用联机样本校准。出牌仍由本机角色模型负责。
+- Hover over the HUD or top bar to see how many seats were evaluated. Install the same role and mode checkpoints on each client for comparable estimates. Updates are asynchronous. If no compatible model is available or the server predates this feature, the display falls back to **Local estimate**.
+- 将鼠标悬停在 HUD、折叠条或顶栏的胜率上，可查看已评估的席位数。建议各端放入相同的全队角色权重和对应模式的模型。权重不全时只平均可评估的席位，全部缺失或服务端版本过旧时显示**本机估算**。各端异步刷新，刚出牌、领奖或切换房间时可能短暂不同。
+- Click the estimate to display a seat's **resource impact** in percentage points (pp). It compares the current estimate to replacing the seat's HP, potions and gold score with the other players' mean.
+- 点击可切换到**资源影响**。固定模型基准，用其余队友的平均资源分替代该席位的分数，再比较团队估值。例如当前估值 62%，替代后 60%，显示 `+2.0 pp`（高 2 个百分点）。资源分只看血量比例、药水数量和金币，不衡量输出、支援或操作水平。
 - **Co-op Combat Guard** is on by default in F11. When the model would pass or play a basic block card, the guard checks direct damage, finishing blows and preventable HP loss. Against bosses or enemies with Ritual or Territorial, a healthy player may trade up to **2 projected HP** to land a first attack. The HUD explains the change. Highlights and F10 follow the revised order while the displayed probabilities stay unchanged. F10 also rechecks the board before clicking.
 - F11 的**联机战斗修正**默认开启。模型想结束回合或打普通防御牌时，顾问会检查能否直接斩杀、减少掉血或在防御充足时补伤害。面对 Boss 或有仪式、领地效果的敌人，若本回合尚未攻击、血量至少 20 且不低于一半、预计只掉 1–2 点血，可能优先用剩余费用打出至少 6 点有效伤害。HUD 会标注原因，高亮和 F10 同步采用修正顺序，显示的概率保留原值。F10 点击前还会复核战况。
 - The guard covers selected simple cards and skips uncertain previews and known risks such as Thorns. It can leave energy unspent. A server started with `--no-ux-guard` disables these suggestions. Each seat plans independently. The [SpireNet v2.2 results](https://github.com/YuuLuo/spirenet/releases/tag/v2.2) cover solo play.
@@ -47,6 +51,8 @@ The co-op build **v1.9.0-coop.2** targets Slay the Spire 2 **v0.115.0**. The hos
 - 药水和团队牌的推荐会标注目标队友的游戏内名称和席位。
 - Press F10 during a co-op run to let the advisor play cards, claim rewards, and vote for rooms for your seat. Enable it separately in each client. Auto-restart and F9 single-action assist are single-player features.
 - 联机对局内按 F10，可让顾问为本机角色出牌、领奖和投路线票。双开时可分别开启。自动重开和 F9 单步辅助用于单人模式。
+- If F10 ended your turn and a teammate gives you playable cards, energy, stars, a usable potion or a helpful effect while you wait, F10 can undo its own End Turn via the game button and reassess. It waits for the effect to resolve and never reopens a turn after the game locks it.
+- F10 结束回合后，若队友补费、补星、补牌、给予药水或增益，让本机有机会继续操作，顾问会在效果结算后通过游戏按钮撤销本次结束并重新决策。已全员结束、正在切换回合或游戏禁止撤销时不会操作。手动结束回合不触发这项功能。
 - Use the Windows ZIP from this fork or build with the instructions below. Enable one copy of SpireAdvisor and put the matching SpireNet `.pt` checkpoint in the folder opened by F11.
 - 使用 fork 的 Windows 安装包，或按下文从源码构建。启用一份 SpireAdvisor，在 F11 打开的模型目录放入对应角色的 SpireNet `.pt` 权重。
 

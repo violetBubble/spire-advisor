@@ -74,8 +74,8 @@ internal sealed class WinRatePicker
             tooltip.AppendLine(Describe(option));
         }
         tooltip.AppendLine(Labels.Chinese
-            ? "团队胜率由本机模型估算。资源影响以其他队友的平均资源分为基准，\n显示血量比例、药水和金币让团队估值高或低多少个百分点（pp）。\n不统计伤害、支援或操作表现。"
-            : "Team win is a local estimate. Resource impact shows how many percentage points (pp)\nHP, potions and gold add or subtract compared with the other players' average score.\nDamage, support and play quality are excluded.");
+            ? "团队胜率按可用角色模型对公开牌组、地图和资源的估值取平均。\n不计手牌和本回合战况。缺少兼容模型时显示本机估算。\n资源影响以其他队友的平均资源分为基准，单位为百分点（pp）。\n只计血量比例、药水和金币，不统计输出或支援。"
+            : "Team win averages available seat models on public decks, map and resources.\nHands and current combat tactics are excluded. Local estimate is the fallback.\nResource impact compares HP, potions and gold to teammates' average in\npercentage points (pp). Damage and support are excluded.");
         tooltip.Append(Labels.Chinese ? "点击选择显示对象" : "Click to choose a view");
         string text = tooltip.ToString();
         bool changedText = _button.TooltipText != text;
