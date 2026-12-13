@@ -121,3 +121,30 @@ class PublicMenus(unittest.TestCase):
         self.assertEqual(len(forecast(frame, self.v, 1)[1]), 2)
         self.assertEqual(outlook(frame, self.v)[1], dict(low=10, high=20, effects=["Buff"], conditional=True))
         self.assertIsNone(outlook(frame, self.v)[2])
+
+    def test_route_uses_projected_upstream_actions_only(self):
+        # A public fork, two children converge at the act boss.
+        nodes = np.array([[0, 1, 7, 3, 0, 8], [1, 0, 7, 1, 0, 0], [1, 2, 7, 1, 0, 0],
+                          [2, 1, 7, 0, 0, 0], [3, 1, 9, 0, 0, 2]], dtype=np.int32)
+        edges = np.array([[0, 1], [0, 2], [1, 3], [2, 3], [3, 4]], dtype=np.int32)
+        self.acts = [action(Verb.TRAVEL, 0, T.MAP_NODES, i) for i in (1, 2)]
+        f = self.frame(S.Kind.MAP, extra={T.MAP_NODES: nodes, T.MAP_EDGES: edges})
+        job = Lookahead(self.engine.model, f, [dict(row=i, banned=False) for i in (1, 0)], "deep")
+        report = job.step()
+        first = report["rows"]
+        while report["more"]:
+            report = job.step()
+        self.assertEqual(report["rows"], first)
+        self.assertEqual(report["route"], [[2, 1], [3, 1]])
+        self.assertEqual([r["row"] for r in report["rows"]], [1, 0])
+        self.assertEqual(f.table(T.MAP_NODES)[0, S.MapNodeCol.STATE], S.MapNodeState.CURRENT)
+
+    def test_visible_prices_and_gold(self):
+        self.opts[0, [O.KIND, O.KEY_ID, O.AMOUNT]] = (
+            S.OptionKind.REWARD_ITEM, self.v.id("enum:RewardType", "Gold"), 17)
+        f = self.frame(S.Kind.REWARD)
+        child = Macro(f, self.v).project(0)
+        self.assertEqual(child.table(T.SEATS)[0, P.GOLD], 137)
+        # A banned row never becomes a branch.
+        job = Lookahead(self.engine.model, f, [dict(row=1, banned=False), dict(row=0, banned=True)], "deep")
+        self.assertEqual(job.step()["rows"], [])

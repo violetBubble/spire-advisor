@@ -38,6 +38,27 @@ def forecast(frame, vocab, ahead):
     return result
 
 
+def public_hazards(frame):
+    """Expose upstream phase warnings, without a score or a new policy mask."""
+    alerts = set()
+    for row in (() if frame.foe_calc6 is None else frame.foe_calc6):
+        flags = int(row[S.FoeCalc6Col.FLAGS])
+        for bit, tag in ((S.FoeCalc6Flag.WOULD_REVIVE_OR_PHASE, "phase"),
+                         (S.FoeCalc6Flag.HAS_STUN_THRESHOLD, "stun"),
+                         (S.FoeCalc6Flag.IS_INVULNERABLE, "immune"),
+                         (S.FoeCalc6Flag.PARTNER_DEATH_ENRAGES, "enrage"),
+                         (S.FoeCalc6Flag.NEMESIS_NEXT_TURN_INTANGIBLE, "intangible")):
+            if flags & bit:
+                alerts.add(tag)
+    for row in (() if frame.foe_calc5 is None else frame.foe_calc5):
+        flags = int(row[S.FoeCalc5Col.FLAGS])
+        if flags & (S.FoeCalc5Flag.HAS_EXPLOSIVE | S.FoeCalc5Flag.HAS_STEAM_ERUPTION):
+            alerts.add("explosive")
+        if flags & S.FoeCalc5Flag.IS_DEATH_BLOW_INTENT:
+            alerts.add("deathblow")
+    return sorted(alerts)
+
+
 def outlook(frame, vocab):
     """Ranges are for the local seat before block, evaluated with current modifiers."""
     seat = frame.gvals[G.ACTING_SEAT]
@@ -86,7 +107,8 @@ POISONED_STAB REAP SHIV SLICE SUCKER_PUNCH TWIN_STRIKE UPPERCUT THUNDERCLAP
 DAGGER_SPRAY CLEAVE WHIRLWIND SKEWER BACKFLIP POMMEL_STRIKE SHRUG_IT_OFF
 INFLAME FOOTWORK DEADLY_POISON BLOODLETTING
 PUMMEL SWORD_BOOMERANG LEG_SWEEP INTIMIDATE GOOD_INSTINCTS SWIFT_STRIKE
-FINESSE FLASH_OF_STEEL DRAMATIC_ENTRANCE
+FINESSE FLASH_OF_STEEL DRAMATIC_ENTRANCE VENERATE UNLEASH
+SURVIVOR DAGGER_THROW ACROBATICS ZAP DUALCAST BALL_LIGHTNING COLD_SNAP COOLHEADED GLACIER
 """.split())
 _EFFECTS = {"VulnerablePower": "VULNERABLE_POWER", "WeakPower": "WEAK_POWER",
             "PoisonPower": "POISON_POWER", "StrengthPower": "STRENGTH_POWER",
@@ -96,7 +118,10 @@ _EFFECTS = {"VulnerablePower": "VULNERABLE_POWER", "WeakPower": "WEAK_POWER",
 class Battle(Board):
     def __init__(self, frame, vocab, catalog, seed):
         super().__init__(frame, vocab)
-        require(frame.kind == S.Kind.COMBAT and self.g[G.IN_COMBAT] and catalog is not None)
+        require(self.g[G.IN_COMBAT] and catalog is not None)
+        require(frame.kind == S.Kind.COMBAT or
+                (frame.kind == S.Kind.CARD_SELECT and frame.kind_sub == S.CardSelectSub.HAND_DISCARD
+                 and self.g[G.SEL_MAX] == 1 and self.g[G.SEL_COUNT] == 0))
         self.catalog = catalog
         self.owner = int(self.me[P.CREATURE_ROW])
         self.units = self.tables[T.CREATURES]
@@ -110,6 +135,7 @@ class Battle(Board):
         self.stopped = set()
         self.touched = set()
         self.finished = None
+        self.pending_discard = None
         self.draw_rng = random.Random(seed)
         self.hit_rng = random.Random(seed ^ 0xBB11)
         self.turn = next((r for r in self.ext(S.TURN_TABLE) if r[U.OWNER_ROW] == self.owner), None)
@@ -168,6 +194,11 @@ class Battle(Board):
 
     def hit(self, who, damage, hits=1):
         target = at(self.units, who)
+        require(not any(r[S.FoeCol.OWNER_ROW] == who and r[S.FoeCol.FLAGS] &
+                        (S.FoeFlag.HP_HIDDEN | S.FoeFlag.CAPPED | S.FoeFlag.UNHITTABLE)
+                        for r in self.ext(S.FOE_TABLE)))
+        require(not any(r[0] == who and r[-1] & S.FoeCalc6r6Flag.HAS_FLUTTER
+                        for r in self.ext(S.FOE_CALC6R6_TABLE)))
         require(who in self.enemies and target[R.HITTABLE] and target[R.HP] > 0 and 0 < hits <= 64)
         flags = next((int(r[-1]) for r in self.ext(S.FOE_CALC5_TABLE) if r[0] == who), 0)
         spec = next((r for r in self.ext(S.FOE_CALC6_TABLE) if r[0] == who), None)
@@ -227,6 +258,83 @@ class Battle(Board):
         require(data is not None)
         return data
 
+    def orb(self, key):
+        # A channel copies a visible orb of the same kind including current
+        # Focus. Do not manufacture an unseen passive or evocation value.
+        orbs = self.tables[T.ORBS]
+        owned = [r for r in orbs if r[0] == self.seat]
+        require(self.me[P.ORB_CAPACITY] > 0)
+        if key != "DUALCAST":
+            orb_type = "LIGHTNING_ORB" if key in ("ZAP", "BALL_LIGHTNING") else "FROST_ORB"
+            example = next((r for r in owned if name(self.v, "orb", r[2]) == orb_type), None)
+            require(example is not None)
+            for _ in range(2 if key == "GLACIER" else 1):
+                if len(owned) == self.me[P.ORB_CAPACITY]:
+                    self.evoke(owned.pop(0), 1)
+                owned.append(example.copy())
+        else:
+            require(owned)
+            self.evoke(owned.pop(0), 2)
+        for i, orb in enumerate(owned):
+            orb[1] = i
+        orbs[:] = [r for r in orbs if r[0] != self.seat] + owned
+        self.clear(S.PUB_FOE_PASSIVE_TABLE)
+
+    def evoke(self, orb, times):
+        kind = name(self.v, "orb", orb[S.OrbCol.ORB_ID])
+        value = int(orb[S.OrbCol.EVOKE])
+        require(value >= 0)
+        for _ in range(times):
+            if kind == "LIGHTNING_ORB":
+                targets = [i for i in self.enemies if self.units[i][R.ALIVE] and self.units[i][R.HITTABLE]]
+                if not targets:
+                    break
+                require(not self.amount(self.owner, "ELECTRODYNAMICS_POWER"))
+                self.hit(self.hit_rng.choice(targets), value)
+            elif kind == "FROST_ORB":
+                self.hero[R.BLOCK] += value
+            elif kind == "PLASMA_ORB":
+                self.me[P.ENERGY] += value
+            else:
+                raise Unsupported()
+
+    def discard_prompt(self):
+        self.g[G.KIND], self.g[G.KIND_SUB] = S.Kind.CARD_SELECT, S.CardSelectSub.HAND_DISCARD
+        self.g[G.SEAT_SCREEN0 + self.seat] = S.Kind.CARD_SELECT
+        self.g[G.PROMPT_KEY] = self.v.id("prompt_key", "card_selection/TO_DISCARD")
+        self.g[G.PROMPT_SOURCE_CAT] = S.RefCategory.CARD
+        self.g[G.PROMPT_SOURCE_ID] = self.pending_discard
+        self.g[G.SEL_MIN] = self.g[G.SEL_MAX] = 1
+        self.actions.clear()
+        for i, r in enumerate(list(self.cards)):
+            if r[C.ZONE] == Zone.HAND and r[C.SEAT] == self.seat and r[C.COUNT]:
+                choice = self.copy(r)
+                choice[C.ZONE], choice[C.LINK_ROW] = Zone.CHOICE, i
+                choice[C.AUX] = self.v.id("enum:PileType", "Hand")
+                choice[C.HAND_FLAGS] = choice[C.UNPLAYABLE_REASON] = 0
+                self.actions.append(action(Verb.SELECT_CARD, self.seat, T.CARDS, len(self.cards)))
+                self.cards.append(choice)
+
+    def discard(self, a):
+        require(self.src.kind_sub == S.CardSelectSub.HAND_DISCARD and a[A.SRC_TABLE] == T.CARDS)
+        require(self.g[G.PROMPT_SOURCE_CAT] == S.RefCategory.CARD
+                and name(self.v, "card", self.g[G.PROMPT_SOURCE_ID]) in ("ACROBATICS", "SURVIVOR", "DAGGER_THROW"))
+        choice = at(self.cards, a[A.SRC_ROW])
+        require(choice[C.ZONE] == Zone.CHOICE)
+        target = at(self.cards, choice[C.LINK_ROW])
+        require(target[C.ZONE] == Zone.HAND and target[C.SEAT] == self.seat and not target[C.KEYWORD_BITS] & (1 << 5))
+        for r in list(self.cards):
+            if r[C.SEAT] != self.seat:
+                continue
+            if r is target or r[C.ZONE] == Zone.PLAY:
+                self.merge(r, Zone.DISCARD)
+                r[C.COUNT] = 0
+            elif r[C.ZONE] == Zone.CHOICE:
+                r[C.COUNT] = 0
+        self.g[G.KIND], self.g[G.KIND_SUB] = S.Kind.COMBAT, 0
+        self.g[G.SEAT_SCREEN0 + self.seat] = S.Kind.COMBAT
+        self.g[G.PROMPT_KEY:G.SEL_FLAGS + 1] = 0
+
     def play(self, a):
         require(a[A.SRC_TABLE] == T.CARDS)
         card = at(self.cards, a[A.SRC_ROW])
@@ -277,16 +385,26 @@ class Battle(Board):
         for who in targets:
             shown = self.values(card, who)
             if meta["type"] == "Attack" and count:
-                self.hit(who, shown["Damage"], count)
+                self.hit(who, shown["CalculatedDamage" if key == "UNLEASH" else "Damage"], count)
             if key == "UPPERCUT":
                 self.grant(who, "WEAK_POWER", shown["Power"])
                 self.grant(who, "VULNERABLE_POWER", shown["Power"])
             for var, effect in _EFFECTS.items():
                 if var in shown:
                     self.grant(who, effect, shown[var])
-        if key in ("BACKFLIP", "POMMEL_STRIKE", "SHRUG_IT_OFF", "FINESSE", "FLASH_OF_STEEL"):
+        if key == "VENERATE":
+            self.me[P.STARS] += values["Stars"]
+            self.me[P.STARS_GAINED_TURN] += values["Stars"]
+        if key in ("DUALCAST", "ZAP", "BALL_LIGHTNING", "COLD_SNAP", "COOLHEADED", "GLACIER"):
+            self.orb(key)
+        if key in ("BACKFLIP", "POMMEL_STRIKE", "SHRUG_IT_OFF", "FINESSE", "FLASH_OF_STEEL",
+                   "ACROBATICS", "DAGGER_THROW", "COOLHEADED"):
             self.draw(values.get("Cards", 2 if key == "BACKFLIP" else 1))
-        if meta["type"] != "Power":
+        if key in ("SURVIVOR", "DAGGER_THROW", "ACROBATICS") and self.me[P.HAND_COUNT] > 0:
+            card[C.ZONE], card[C.POS], card[C.COUNT] = Zone.PLAY, 0, 1
+            card[C.HAND_FLAGS] = 0
+            self.pending_discard = card[C.CARD_ID]
+        elif meta["type"] != "Power":
             self.merge(card, Zone.EXHAUST if card[C.KEYWORD_BITS] & 1 else Zone.DISCARD)
 
     def potion(self, a):
@@ -485,10 +603,23 @@ class Battle(Board):
     def recalculate(self):
         # Refresh the derived combat tables instead of importing the parent
         # hand's lethal / block reachability bits into a smaller hand.
-        self.clear(S.TURN_CALC6_TABLE, S.FOE_CALC5_TABLE, S.FOE_CALC6R6_TABLE)
+        # Retain environmental constraints, but never carry a claim that
+        # this smaller hand already reaches a kill or a stun.
+        self.clear(S.TURN_CALC6_TABLE)
+        for calc in self.ext(S.FOE_CALC5_TABLE):
+            calc[2:4] = 0
+            calc[-1] &= ~int(S.FoeCalc5Flag.CAN_STRIP_ALL_SLIPPERY)
+        for calc in self.ext(S.FOE_CALC6R6_TABLE):
+            calc[2:6] = 0
+            calc[-1] &= int(S.FoeCalc6r6Flag.HAS_FLUTTER | S.FoeCalc6r6Flag.HAS_TENDER)
         if self.stopped:
             self.tables[T.INTENTS] = [r for r in self.tables[T.INTENTS] if r[0] not in self.stopped]
             self.clear(S.FORECAST_TABLE)
+            for who in sorted(self.stopped):
+                if self.units[who][R.ALIVE]:
+                    self.tables[T.INTENTS].append(np.asarray([
+                        who, 0, self.v.id("enum:IntentType", "Stun"), 0, 0, -1, -1, -1, -1, 0], dtype='<i4'))
+            self.tables[T.INTENTS].sort(key=lambda r: r[I.OWNER_ROW])
             for i, unit in enumerate(self.units):
                 indexes = [j for j, r in enumerate(self.tables[T.INTENTS]) if r[0] == i]
                 unit[R.INTENT_OFF], unit[R.INTENT_CNT] = (indexes[0], len(indexes)) if indexes else (-1, 0)
@@ -519,6 +650,11 @@ class Battle(Board):
             for row in self.ext(S.FOE_CALC6_TABLE):
                 if row[0] == who:
                     row[1:3] = damage, max(0, hp - damage)
+                    row[-1] &= ~int(S.FoeCalc6Flag.CAN_KNOCKOUT_PHASE | S.FoeCalc6Flag.CAN_TRIGGER_STUN_THIS_TURN
+                                    | S.FoeCalc6Flag.DOOM_LETHAL_WITH_HAND | S.FoeCalc6Flag.DOOM_LETHAL_BEFORE_ACT_WITH_HAND)
+                    if row[-1] & S.FoeCalc6Flag.HAS_STUN_THRESHOLD:
+                        gap = max(0, int(target[R.HP]) - row[S.FoeCalc6Col.STUN_THRESHOLD_HP])
+                        row[4:6] = gap, max(0, gap + target[R.BLOCK] - damage)
         if self.turn is not None:
             loss = self.loss()
             now = self.incoming()
@@ -542,6 +678,8 @@ class Battle(Board):
         require(a[A.SEAT] == self.seat)
         if a[A.VERB] == Verb.END_TURN:
             self.advance()
+        elif a[A.VERB] == Verb.SELECT_CARD:
+            self.discard(a)
         elif a[A.VERB] == Verb.PLAY_CARD:
             self.play(a)
         elif a[A.VERB] in (Verb.USE_POTION, Verb.DISCARD_POTION):
@@ -551,4 +689,6 @@ class Battle(Board):
         if self.finished:
             return None
         self.rebuild()
+        if self.pending_discard is not None:
+            self.discard_prompt()
         return self.finish()

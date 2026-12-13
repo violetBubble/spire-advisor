@@ -113,6 +113,9 @@ class Board:
         self.cards[:] = sorted((r for r in old if r[C.COUNT] > 0),
                                 key=lambda r: (r[C.SEAT], r[C.ZONE], r[C.POS], r[C.CARD_ID], r[C.UPGRADE_LEVEL]))
         remap = {id(card): i for i, card in enumerate(self.cards)}
+        for card in self.cards:
+            if card[C.LINK_ROW] >= 0:
+                card[C.LINK_ROW] = remap[id(at(old, card[C.LINK_ROW]))]
         for action in self.actions:
             if action[A.SRC_TABLE] == T.CARDS:
                 action[A.SRC_ROW] = remap[id(at(old, action[A.SRC_ROW]))]

@@ -138,3 +138,49 @@ class TestCoopCombat(unittest.TestCase):
         report = job.step()
         self.assertFalse(report["more"])
         self.assertFalse(report["rows"])
+
+    def test_discard_is_a_model_choice(self):
+        self.cards[1, S.CardCol.CARD_ID] = self.vocab.id("card", "SURVIVOR")
+        self.cards[1, S.CardCol.STAR_COST] = -1
+        prompt = Battle(self.frame(), self.vocab, self.catalog, 5).project(2)
+        self.assertEqual(prompt.kind_sub, S.CardSelectSub.HAND_DISCARD)
+        self.assertEqual(prompt.actions[0, S.ActionCol.VERB], S.Verb.SELECT_CARD)
+        next_obs = Battle(prompt, self.vocab, self.catalog, 5).project(0)
+        self.assertEqual(next_obs.kind, S.Kind.COMBAT)
+        self.assertEqual(next_obs.table(S.Table.SEATS)[1, S.SeatCol.DISCARD_COUNT], 2)
+        self.assertEqual(next_obs.table(S.Table.SEATS)[1, S.SeatCol.HAND_COUNT], 0)
+        parse_frame(next_obs.payload, verify_hashes=True)
+
+    def test_known_draws_and_multisets(self):
+        added = self.cards.copy()
+        added[:, [S.CardCol.ZONE, S.CardCol.HAND_FLAGS]] = S.Zone.DRAW, 0
+        added[:, S.CardCol.POS] = [-1, 0]
+        self.cards = np.vstack([self.cards, added])
+        board = Battle(self.frame(), self.vocab, self.catalog, 123)
+        board.draw(1)
+        self.assertEqual(board.cards[-1][S.CardCol.CARD_ID], self.vocab.id("card", "DEFEND_SILENT"))
+        self.assertEqual(board.cards[-1][S.CardCol.ZONE], S.Zone.HAND)
+        self.assertEqual(board.cards[2][S.CardCol.COUNT], 1)
+
+    def test_boss_warning_and_stun(self):
+        from spire.battle import public_hazards
+        spec = np.zeros((1, len(S.FoeCalc6Col)), dtype=np.int32)
+        spec[0, [0, 3, -1]] = 2, 55, int(S.FoeCalc6Flag.HAS_STUN_THRESHOLD)
+        self.extra[S.FOE_CALC6_TABLE] = spec
+        f = self.frame()
+        self.assertIn("stun", public_hazards(f))
+        child = Battle(f, self.vocab, self.catalog, 1).project(1)
+        self.assertEqual(child.table(S.Table.INTENTS)[0, S.IntentCol.INTENT_TYPE],
+                         self.vocab.id("enum:IntentType", "Stun"))
+
+    def test_stability_uses_same_scenarios_without_counting_ties(self):
+        from types import SimpleNamespace
+        from spire.lookahead import Lookahead
+        job = Lookahead(SimpleNamespace(vocab=self.vocab, catalog=self.catalog), self.frame(),
+                        [dict(row=i, banned=False) for i in (2, 1, 0)], "deep")
+        job.results = {i: dict(row=i, value=0.5) for i in job.roots}
+        job.paired = [{2: .5, 1: .7, 0: .9}, {2: .6, 1: .5}, {2: .600001, 1: .6}]
+        report = job.snapshot()
+        self.assertEqual(report["compared"], 2)
+        self.assertEqual(report["scenarios"], 3)
+        self.assertEqual([r.get("first") for r in report["rows"]], [1, 1, None])

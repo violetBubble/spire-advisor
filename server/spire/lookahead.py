@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 
 from . import schema as S
-from .battle import Battle, outlook
+from .battle import Battle, outlook, public_hazards
 from .projection import Macro, Unsupported, public, require
 from .proto import Frame
 
@@ -37,7 +37,7 @@ class Lookahead:
         require(public(source) and mode in MODES)
         self.start = time.monotonic()
         self.model, self.source = model, source
-        self.combat = source.kind == S.Kind.COMBAT
+        self.combat = bool(source.gvals[S.G.IN_COMBAT])
         settings = MODES[mode]
         self.budget = settings[0 if self.combat else 1]
         self.deadline = self.start + self.budget / 1000
@@ -54,6 +54,7 @@ class Lookahead:
                            coop=source.n_seats > 1)
         if self.combat:
             self.report["intents"] = outlook(source, model.vocab)
+            self.report["hazards"] = public_hazards(source)
             me = source.table(S.Table.SEATS)[source.gvals[S.G.ACTING_SEAT]]
             if source.turn is not None:
                 for r in source.turn:
@@ -68,6 +69,8 @@ class Lookahead:
         self.finished = False
         self.last_batch = 0.0
         self.ranges = {}
+        self.route = source.kind == S.Kind.MAP
+        self.route_path = None
         self.reset()
         self.queue = []
         if not self.combat:
@@ -150,13 +153,25 @@ class Lookahead:
             value = float(values[j])
             if not np.isfinite(value):
                 continue
+            if self.route and p.root == self.roots[0]:
+                child = projected[j]
+                pick = int(choices[j])
+                a = child.actions[pick]
+                self.route_path = None
+                if a[S.ActionCol.VERB] == S.Verb.TRAVEL:
+                    node = child.table(S.Table.MAP_NODES)[a[S.ActionCol.SRC_ROW]]
+                    coords = [int(node[S.MapNodeCol.ROW]), int(node[S.MapNodeCol.COL])]
+                    trace = self.report.setdefault("route", [])
+                    if coords not in trace and len(trace) < 32:
+                        trace.append(coords)
+                        self.route_path = Path(p.root, child, pick, states[j][0], samples[j])
             if p.deck_index is not None:
                 samples_for_option = self.ranges.setdefault(p.root, [])
                 samples_for_option.append(value)
                 self.results[p.root] = dict(row=p.root, minimum=min(samples_for_option),
                                             maximum=max(samples_for_option), count=len(samples_for_option))
                 continue
-            if self.depth == 1 and not self.trial:
+            if self.depth == 1 and not self.trial and p.frame is self.source:
                 self.results[p.root] = dict(row=p.root, value=value, next_turn=self.combat and settled)
             if settled:
                 self.leaves[p.root] = value
@@ -193,13 +208,18 @@ class Lookahead:
         if self.finished or self.expired():
             self.finished = True
             return self.snapshot()
-        if len(self.legal) > 1:
+        started = time.monotonic()
+        if len(self.legal) > 1 or (self.route and self.legal):
             self.run_batch()
         else:
             self.finished = True
         if not self.combat:
             if self.queue:
                 self.next_menu_batch()
+            elif self.route_path is not None and not self.expired():
+                self.frontier = [self.route_path]
+                self.route_path = None
+                self.depth = max(self.depth, 1)
             else:
                 self.finished = True
         elif not self.frontier or self.depth >= self.depth_limit:
@@ -210,6 +230,8 @@ class Lookahead:
                 self.finished = True
             else:
                 self.reset()
+        # Include projection and tokenization cost in the admission check.
+        self.last_batch = max(self.last_batch, time.monotonic() - started)
         if time.monotonic() + self.last_batch >= self.deadline:
             self.finished = True
         return self.snapshot()

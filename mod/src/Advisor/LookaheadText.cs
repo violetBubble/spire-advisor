@@ -16,6 +16,18 @@ internal static class LookaheadText
         _ => key,
     };
 
+    private static string Hazard(string key, bool zh) => key switch
+    {
+        "phase" => zh ? "复活或阶段转换" : "Revival or phase change",
+        "stun" => zh ? "眩晕阈值" : "Stun threshold",
+        "immune" => zh ? "无敌" : "Invulnerable",
+        "enrage" => zh ? "同伴死亡激怒" : "Partner enrage",
+        "intangible" => zh ? "下回合无实体" : "Intangible next turn",
+        "explosive" => zh ? "爆炸或蒸汽喷发" : "Explosion or steam eruption",
+        "deathblow" => zh ? "致命意图" : "Death blow",
+        _ => key,
+    };
+
     private static string Intent(JsonNode? item, bool zh)
     {
         if (item is not JsonObject obj) return "?";
@@ -49,12 +61,16 @@ internal static class LookaheadText
             summary += zh ? (route ? " · 仅比较路径" : " · 同层库存估值") :
                 (route ? " · Route only" : " · Inventory only");
         }
+        if (report["hazards"] is JsonArray { Count: > 0 } warnings)
+            summary += " · " + string.Join(" / ", warnings.Select(w => Hazard((string)w!, zh)));
         if (rows.Count == 0 && !combat) return ("", "");
         if (report["more"]?.GetValue<bool>() == true) summary += " …";
         var lines = new List<string>();
         string basis = zh ? "仅供参考" : "Display only";
         if (combat && (bool)report["coop"]!) basis += zh ? " · 假设队友不再行动" : " · Allies hold";
         lines.Add($"{basis} · {report["elapsed_ms"]} ms");
+        if (report["compared"] is JsonValue compared)
+            lines.Add(zh ? $"相同假设下比较 {compared} 项，平局不计领先" : $"Comparing {compared} options, ties excluded");
         var seen = new HashSet<string>();
         foreach (JsonObject item in rows.OfType<JsonObject>())
         {

@@ -377,9 +377,10 @@ public sealed class AdvisorLoop : IDisposable
             PollControlReplies();
             PollReply();
             if (_client.Connected && _shownSerial == _serial && _reply != null
-                && _shownState == ScanState.Ask && _client.TakeAnalysis(_serial) is JsonObject report)
+                && (_shownState == ScanState.Ask || _shownKind == DecisionKind.Map) && _client.TakeAnalysis(_serial) is JsonObject report)
             {
                 _analysis = report;
+                if (_shownKind == DecisionKind.Map) _lastMarked = -1;
                 if (ReferenceEquals(_reply, _askedReply)) _askedAnalysis = report;
                 Render();
             }
@@ -1314,8 +1315,9 @@ public sealed class AdvisorLoop : IDisposable
         }
         _coopWinRate.RecordObservation();
         _analysis = null;
+        if (d.Kind == DecisionKind.Map) _marks.SetMapRoute(null);
         _analysisMode = _cfg.Lookahead;
-        if (_analysisMode != "off" && r.State == ScanState.Ask && !isMapPeek
+        if (_analysisMode != "off" && (r.State == ScanState.Ask || d.Kind == DecisionKind.Map)
             && _client.Hello?["lookahead"]?.GetValue<int>() == 1)
         {
             req.Header["lookahead"] = _analysisMode;
@@ -1997,7 +1999,7 @@ public sealed class AdvisorLoop : IDisposable
                 : FindRecommendedTravel(merged);
             if (row >= 0 && row < _shownActions.Count && _shownActions[row].Verb == Verb.Travel)
             {
-                _marks.SetMapRoute(run, _shownActions[row].Source.MapPoint);
+                _marks.SetMapRoute(run, _shownActions[row].Source.MapPoint, _analysis?["route"] as JsonArray);
             }
         }
     }

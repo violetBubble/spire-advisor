@@ -397,8 +397,6 @@ public sealed class Highlighter
     private Line2D? _routeLine;
     private ActMap? _routeMap;
     private MapCoord? _routeFrom;
-    private MapPoint? _routeFirst;
-    private MapRoute.PartyStatus _routeParty;
     private IReadOnlyList<MapPoint> _route = Array.Empty<MapPoint>();
     private Vector2[] _routePositions = Array.Empty<Vector2>();
     private readonly float _scale;
@@ -517,22 +515,11 @@ public sealed class Highlighter
         Update(0);
     }
 
-    public void SetMapRoute(RunState? run, MapPoint? first = null)
+    public void SetMapRoute(RunState? run, MapPoint? first = null, System.Text.Json.Nodes.JsonArray? path = null)
     {
-        MapRoute.PartyStatus party = run == null ? default : MapRoute.PartyStatus.Read(run);
-        if (_routeMap == run?.Map && _routeFrom == run?.CurrentMapCoord && _routeFirst == first && _routeParty == party)
-        {
-            return;
-        }
-        if (run != null && first != null && !MapRoute.NextPoints(run).Contains(first))
-        {
-            first = null;
-        }
         _routeMap = run?.Map;
         _routeFrom = run?.CurrentMapCoord;
-        _routeFirst = first;
-        _routeParty = party;
-        _route = run == null ? Array.Empty<MapPoint>() : new MapRoute(run, party).ToActBoss(first);
+        _route = run == null ? Array.Empty<MapPoint>() : MapRoute.Preview(run, first, path);
         if (_routePositions.Length != _route.Count)
         {
             _routePositions = new Vector2[_route.Count];
@@ -549,7 +536,7 @@ public sealed class Highlighter
             return;
         }
         bool sameLocation = _routeMap == run.Map && _routeFrom == run.CurrentMapCoord;
-        SetMapRoute(run, sameLocation ? _routeFirst : null);
+        if (!sameLocation) SetMapRoute(run);
         if (_route.Count < 2)
         {
             HideMapRoute();
