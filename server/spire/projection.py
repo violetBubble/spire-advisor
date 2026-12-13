@@ -90,16 +90,17 @@ class Board:
         self.vars[id(new)] = [r.copy() for r in self.vars.get(id(entity), ())]
         return new
 
-    def merge(self, entity, zone):
+    def merge(self, entity, zone, *, owner=None):
+        owner = self.seat if owner is None else owner
         r = self.copy(entity)
-        r[C.SEAT], r[C.ZONE], r[C.COUNT], r[C.POS] = self.seat, zone, 1, -1
+        r[C.SEAT], r[C.ZONE], r[C.COUNT], r[C.POS] = owner, zone, 1, -1
         r[C.LINK_ROW], r[C.AUX], r[C.SEL_COUNT] = -1, -1, 0
         r[C.HAND_FLAGS] = r[C.UNPLAYABLE_REASON] = 0
         r[C.ENERGY_COST_COLOR] = r[C.STAR_COST_COLOR] = 0
         r[C.COST_FLAGS] &= ~int(S.CostFlag.COST_JUST_UPGRADED | S.CostFlag.STAR_JUST_UPGRADED)
         self.vars[id(r)] = [x for x in self.vars[id(r)] if x[V.TARGET_ROW] == -1]
         for other in self.cards:
-            if (other[C.ZONE] == zone and other[C.SEAT] == self.seat and other[C.POS] == -1
+            if (other[C.ZONE] == zone and other[C.SEAT] == owner and other[C.POS] == -1
                     and np.array_equal(other[C.CARD_ID:C.VAR_OFF], r[C.CARD_ID:C.VAR_OFF])
                     and self.values(other) == self.values(r)):
                 other[C.COUNT] += 1
@@ -213,9 +214,12 @@ class Macro(Board):
             return "remove"
         return None
 
-    def edit_deck(self, idx, operation, catalog):
+    def edit_deck(self, idx, operation, catalog, *, owner=None):
+        # A public map overview can evaluate another seat's Smith from this perspective.
+        require(owner is None or operation == "upgrade")
+        owner = self.seat if owner is None else owner
         card = at(self.cards, idx)
-        require(card[C.ZONE] == Zone.DECK and card[C.SEAT] == self.seat and catalog is not None)
+        require(card[C.ZONE] == Zone.DECK and card[C.SEAT] == owner and catalog is not None)
         level = int(card[C.UPGRADE_LEVEL])
         cid = int(card[C.CARD_ID])
         old = catalog.entry("card", cid, level)
@@ -246,7 +250,7 @@ class Macro(Board):
                 vals.append(np.array([T.CARDS, 0, -1, var_id, base, base, base, 0], dtype='<i4'))
         self.vars[id(new)] = sorted(vals, key=lambda x: x[V.VAR_ID])
         card[C.COUNT] -= 1
-        self.merge(new, Zone.DECK)
+        self.merge(new, Zone.DECK, owner=owner)
 
     def option(self, opt):
         require(not opt[O.FLAGS] & (S.OptionFlag.LOCKED | S.OptionFlag.LETHAL))

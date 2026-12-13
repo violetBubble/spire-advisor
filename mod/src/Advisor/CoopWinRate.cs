@@ -115,21 +115,13 @@ internal sealed class CoopWinRate
         _nextCheck = now + 750;
         try
         {
-            var map = new MapContext { Map = context.Run.Map, PartyOverview = true };
-            map.Travelable.AddRange(MapRoute.NextPoints(context.Run));
-            map.Travelable.Sort(static (a, b) => a.coord.row != b.coord.row
-                ? a.coord.row.CompareTo(b.coord.row) : a.coord.col.CompareTo(b.coord.col));
+            var map = PartyDecision.Overview(context);
             var sizes = new JsonArray();
             using var payload = new MemoryStream();
             ulong hash = 0;
             for (int seat = 0; seat < context.Run.Players.Count; seat++)
             {
-                var d = new Decision(DecisionKind.Map, null, seat, context: map) { Episode = context };
-                foreach (var point in map.Travelable) d.Add(Verb.Travel, seat, GameRef.OfMapPoint(point));
-                // At the end of an act there may be no outgoing edge. The value head still requires one action.
-                if (d.Actions.Count == 0) d.Add(Verb.Proceed, seat);
-                d.Seal(allowAbandon: false);
-                byte[] frame = frames.Encode(d, 0, 0, 0);
+                byte[] frame = PartyDecision.EncodeOverview(frames, context, map, seat);
                 hash = unchecked(hash * 1099511628211UL + FrameSource.ContentHash(frame));
                 sizes.Add(frame.Length);
                 payload.Write(frame);

@@ -474,12 +474,19 @@ public sealed class AutoPlay
                 return;
             }
             targetRow = (int)arr[0]!["row"]!;
-            if (multiplayer && d.Kind is DecisionKind.Map or DecisionKind.Treasure)
+            if (multiplayer && d.Kind is DecisionKind.Map or DecisionKind.Treasure or DecisionKind.Rest)
                 targetRow = SpireAdvisor.Advisor.PartyDecision.Row(reply, targetRow);
         }
 
         if (targetRow < 0 || targetRow >= d.Actions.Count)
         {
+            return;
+        }
+
+        if (multiplayer && d.Kind == DecisionKind.Rest
+            && !SpireAdvisor.Advisor.PartyDecision.CanMend(d, targetRow, loop.AskReply))
+        {
+            _pendingSig = 0;
             return;
         }
 

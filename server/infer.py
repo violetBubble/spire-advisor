@@ -54,7 +54,7 @@ from spire.tokenize import (
     history_width,
 )
 from spire.lookahead import Lookahead, MODES
-from spire.party import PartyRoute, eligible as party_eligible, recommend as party_recommend
+from spire.party import PartyRoute, eligible as party_eligible, recommend as party_recommend, review_rest
 from spire.combat_search import eligible as search_eligible
 from spire.vocab import Catalog, Vocab, make_synthetic_catalog, make_synthetic_vocab
 from ux_guard import UXGuard, UXGuardDecision
@@ -2016,6 +2016,7 @@ class AdvisorEngine:
                 "server": "advisor/1",
                 "team_win": True,
                 "party_decisions": 1,
+                "rest_review": 1,
                 "lookahead": 1,
                 "combat_search": 1,
                 "server_version": "1.8.0",
@@ -2647,7 +2648,7 @@ class AdvisorEngine:
         return frames
 
     def _party_choice(self, local, sizes, payload, header, actions):
-        frames = self._party_frames(sizes, payload, local.kind)
+        frames = self._party_frames(sizes, payload, Kind.MAP if local.kind == Kind.REST else local.kind)
         with self.lock:
             self.refresh_character_ckpts()
             models = []
@@ -2659,6 +2660,9 @@ class AdvisorEngine:
                         or int(frame.header[schema_mod.H.N_TABLES]) not in model.allowed_n_tables):
                     return None, None
                 models.append(model)
+            if local.kind == Kind.REST:
+                return review_rest(local, actions, frames, models, header.get("rest_ready"),
+                                   header.get("mend_heals")), None
             decision = party_recommend(local, actions, frames, models)
             mode = header.get("lookahead")
             route = None

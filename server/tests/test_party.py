@@ -10,10 +10,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from test_server import _build_tiny_engine, _pack_obs_frame
 from spire import schema as S
-from spire.party import PartyRoute, allocation, eligible, recommend
+from spire.party import PartyRoute, allocation, eligible, recommend, review_rest
 from spire.projection import Macro, Unsupported, action
 from spire.proto import parse_frame
-from spire.schema import G, Kind, OptionCol as O, SeatCol as P, Table as T, Verb
+from spire.schema import CardCol as C, G, Kind, OptionCol as O, SeatCol as P, Table as T, Verb
 from spire.vocab import Catalog, Vocab
 
 
@@ -31,8 +31,10 @@ class TeamMenus(unittest.TestCase):
         self.seats[:, [P.CREATURE_ROW, P.ALIVE, P.HP, P.MAX_HP]] = [-1, 1, 45, 60]
         self.policy = [dict(row=i, banned=False) for i in (0, 1)]
 
-    def frame(self, seat, kind=Kind.MAP, *, reverse=False, reserved=None, potion=False):
+    def frame(self, seat, kind=Kind.MAP, *, reverse=False, reserved=None, potion=False, personal="HEAL", cards=None):
         tables = {T.SEATS: self.seats}
+        if cards is not None:
+            tables[T.CARDS] = cards
         if kind == Kind.MAP:
             tables[T.MAP_NODES] = np.array([[1, i, 7, S.MapNodeState.REACHABLE, 0, 0] for i in (2, 4)]
                                            + [[2, i, 7, S.MapNodeState.NORMAL, 0, 0] for i in (3, 5)])
@@ -53,7 +55,10 @@ class TeamMenus(unittest.TestCase):
                     opts[reserved, O.FLAGS] = int(S.OptionFlag.VOTE_SEAT0) << (1 - seat)
             else:
                 opts[:, O.KIND] = S.OptionKind.REST_OPTION
-                opts[:, O.KEY_ID] = self.v.ids("rest_option", ["MEND", "HEAL"])
+                opts[:, O.KEY_ID] = self.v.ids("rest_option", ["MEND", personal])
+                if personal == "HEAL":
+                    opts[1, [O.VAR_OFF, O.VAR_CNT]] = [0, 1]
+                    tables[T.VARS] = np.array([[T.OPTIONS, 1, -1, self.v.id("var_name", "Heal"), 18, 18, 18, 0]])
             tables[T.OPTIONS] = opts
             actions = [action(Verb.CHOOSE_OPTION, seat, T.OPTIONS, i) for i in range(2)]
             if kind == Kind.REST:
@@ -138,3 +143,122 @@ class TeamMenus(unittest.TestCase):
             self.assertEqual(f.table(T.SEATS)[1 - seat, P.HP], 45)
             with self.assertRaises(Unsupported):
                 Macro(f, self.v).project(0)
+
+    def values(self, fn):
+        class Model:
+            vocab, catalog = self.v, self.catalog
+
+            def forward_batch_with_trunk(self, frames, **kwargs):
+                assert kwargs == dict(want_g=False, strict_values=True)
+                assert all(f.kind == Kind.MAP for f in frames)
+                return [], [], [fn(f) for f in frames], None
+        return Model()
+
+    def test_two_pending_mends_order_by_team_value_and_never_mend_early(self):
+        frames = [self.frame(i) for i in range(2)]
+        models = [self.values(lambda f: .5), self.values(lambda f: f.table(T.SEATS)[1, P.HP] / 100)]
+        reviews = [review_rest(self.frame(i, Kind.REST), self.policy, frames, models, 0, [10, 10])
+                   for i in range(2)]
+        self.assertEqual(reviews[0]["waiting"], 1)
+        self.assertEqual(reviews[1]["first"], 1)
+        self.assertEqual(reviews[1]["row"], 1)
+        self.assertEqual(reviews[0]["recipient_values"], reviews[1]["recipient_values"])
+        tied = [models[0], models[0]]
+        self.assertEqual(review_rest(self.frame(0, Kind.REST), self.policy, frames, tied, 0, [10, 10])["first"], 0)
+        self.assertEqual(review_rest(self.frame(1, Kind.REST), self.policy, frames, tied, 0, [10, 10])["waiting"], 0)
+
+    def test_reconsider_after_ally_heals_and_when_target_is_seat_zero(self):
+        self.seats[:, P.HP] = [7, 40]
+        models = [self.values(lambda f: min(25, f.table(T.SEATS)[0, P.HP]) / 100),
+                  self.values(lambda f: f.table(T.SEATS)[1, P.HP] / 200)]
+        frames = [self.frame(i) for i in range(2)]
+        local = self.frame(1, Kind.REST)
+        review = review_rest(local, self.policy, frames, models, 1, [18, 18])
+        self.assertEqual(review["row"], 0)
+        self.assertEqual(review["estimates"][0]["support"], [.25, .2])
+        self.seats[0, P.HP] = 25
+        with self.assertRaises(Unsupported):
+            review_rest(self.frame(1, Kind.REST), self.policy, frames, models, 1, [18, 18])
+        frames = [self.frame(i) for i in range(2)]
+        review = review_rest(self.frame(1, Kind.REST), self.policy, frames, models, 1, [18, 18])
+        self.assertEqual(review["row"], 1)
+        self.assertEqual(review["ready"], 1)
+        self.assertEqual(local.table(T.SEATS)[0, P.HP], 7)
+
+    def test_smith_changes_the_actors_deck_for_both_models_even_at_low_ally_hp(self):
+        self.seats[1, P.HP] = 7
+        cards = np.zeros((2, len(C)), dtype=np.int32)
+        cards[:, [C.ZONE, C.SEAT, C.COUNT, C.POS, C.LINK_ROW, C.VAR_OFF]] = [S.Zone.DECK, 0, 1, -1, -1, -1]
+        cards[:, C.CARD_ID] = self.v.ids("card", ["BASH", "STRIKE_IRONCLAD"])
+        cards[:, C.ENERGY_COST] = [2, 1]
+        self.seats[0, P.DECK_COUNT] = 2
+        local = self.frame(0, Kind.REST, personal="SMITH", cards=cards)
+        frames = [self.frame(i, cards=cards) for i in range(2)]
+
+        def value(f):
+            owner = f.table(T.CARDS)
+            self.assertTrue((owner[:, C.SEAT] == 0).all())
+            if f.table(T.SEATS)[1, P.HP] > 7:
+                return .6
+            self.assertEqual(owner[:, C.UPGRADE_LEVEL].sum(), 1)
+            return .9 if owner[0, C.UPGRADE_LEVEL] else .35
+
+        review = review_rest(local, self.policy, frames, [self.values(value)] * 2, 2, [20, 18])
+        self.assertEqual(review["row"], 1)
+        self.assertEqual(review["smith_variants"], 2)
+        self.assertEqual(review["estimates"][1]["value"], .9)
+        self.assertTrue((frames[0].table(T.CARDS)[:, C.UPGRADE_LEVEL] == 0).all())
+
+    def test_rest_never_replaces_a_potion_or_accepts_missing_or_invalid_estimates(self):
+        frames = [self.frame(i) for i in range(2)]
+        models = [self.values(lambda f: np.nan)] * 2
+        local = self.frame(0, Kind.REST)
+        self.assertIsNone(review_rest(self.frame(0, Kind.REST, potion=True), self.policy,
+                                      frames, models, 2, [18, 18]))
+        for ready, amounts in [(None, [18, 18]), (4, [18, 18]), (2, None), (2, [18, 18])]:
+            with self.assertRaises(Unsupported):
+                review_rest(local, self.policy, frames, models, ready, amounts)
+        with self.assertRaises(Unsupported):
+            review_rest(local, self.policy, frames, models[:1], 2, [18, 18])
+
+    def test_rest_protocol_rechecks_the_same_frame_without_changing_policy_or_requiring_lookahead(self):
+        frames = [self.frame(i).payload for i in range(2)]
+        local = self.frame(0, Kind.REST).payload
+        e = _build_tiny_engine(vocab=self.v, catalog=self.catalog)
+        e.model.character = "IRONCLAD"
+        req = dict(op="infer", id=4, game="same", peek=True, local_size=len(local),
+                   party_sizes=list(map(len, frames)), rest_ready=0, mend_heals=[10, 18])
+        data = local + b"".join(frames)
+        with patch.object(e, "infer", return_value=dict(ok=True, actions=self.policy)), \
+                patch.object(e, "_party_model", return_value=e.model):
+            before = e.handle_request(req, data)
+            self.assertNotIn("estimates", before["party"])
+            after = e.handle_request(dict(req, rest_ready=2), data)
+            self.assertEqual(len(after["party"]["estimates"]), 2)
+            self.assertEqual(after["actions"], self.policy)
+            self.assertEqual(before["party"]["ready"], 0)
+            self.assertEqual(after["party"]["ready"], 2)
+            self.assertNotIn("party", e.handle_request(req, data[:-1]))
+
+    def test_mend_cannot_restore_a_full_target_and_banned_rows_stay_banned(self):
+        self.seats[1, P.HP] = 60
+        models = [self.values(lambda f: .5)] * 2
+        frames = [self.frame(i) for i in range(2)]
+        local = self.frame(0, Kind.REST)
+        self.assertEqual(review_rest(local, self.policy, frames, models, 2, [10, 18])["row"], 1)
+        policy = [dict(row=1, banned=False), dict(row=0, banned=True)]
+        self.assertIsNone(review_rest(local, policy, frames, models, 2, [10, 18]))
+
+    def test_one_vote_per_role_with_duplicate_characters_and_four_seats(self):
+        self.seats = np.tile(self.seats, (2, 1))
+        self.seats[:, P.SEAT] = np.arange(4)
+        local = self.frame(0, Kind.REST)
+        frames = [self.frame(i) for i in range(4)]
+        on_mend = self.values(lambda f: .75 if f.table(T.SEATS)[1, P.HP] > 45 else .25)
+        on_rest = self.values(lambda f: .25 if f.table(T.SEATS)[1, P.HP] > 45 else .75)
+        models = [on_rest, on_mend, on_mend, on_mend]
+        result = review_rest(local, self.policy, frames, models, 2, [10] * 4)
+        self.assertEqual(result["row"], 0)
+        self.assertEqual(result["covered"], 4)
+        self.assertEqual(result["estimates"][0]["value"], .625)
+        self.assertEqual(review_rest(local, self.policy, frames, models, 8, [10] * 4)["waiting"], 1)

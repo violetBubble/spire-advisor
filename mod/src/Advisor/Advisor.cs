@@ -1186,12 +1186,13 @@ public sealed class AdvisorLoop : IDisposable
         bool sameCombatActions = r.IsMultiplayer && MatchesShownCombat(r);
         // A teammate can change the board many times before we play. Re-score those
         // snapshots without committing a fictitious local action or wiping PublicHistory.
-        bool combatRefresh = sameCombatActions && _askedOpen && _askedKind == DecisionKind.Combat;
-        int encodedStep = combatRefresh ? _askedStep
+        bool teammateRefresh = _askedOpen && _askedKind == d.Kind && (sameCombatActions ||
+            (r.IsMultiplayer && d.Kind == DecisionKind.Rest && MatchesShownActions(r)));
+        int encodedStep = teammateRefresh ? _askedStep
             : (_skipNextStepIncrement && r.State == ScanState.Ask && !isMapPeek && _step > 0) ? _step : _step + 1;
         byte[] frame = _frames.Encode(d, episode, encodedStep, _autoSteps);
         _encodeMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
-        ulong hash = FrameSource.ContentHash(frame);
+        ulong hash = PartyDecision.StateHash(d, frame);
         AskDecision = r.State == ScanState.Ask ? d : null;
         if (hash == _lastHash)
         {
@@ -1215,7 +1216,7 @@ public sealed class AdvisorLoop : IDisposable
         }
         bool uiConfirmHold = r.State == ScanState.Auto && r.UiOnly;
         bool returnToAsked = r.State == ScanState.Ask && !isMapPeek && _askedOpen && hash == _askedHash && InputLog.Events.Count == 0;
-        bool holdAsked = uiConfirmHold || isMapPeek || returnToAsked || combatRefresh;
+        bool holdAsked = uiConfirmHold || isMapPeek || returnToAsked || teammateRefresh;
         if (returnToAsked && _askedStep > 0 && encodedStep != _askedStep)
         {
             frame = _frames.Encode(d, episode, _askedStep, _autoSteps);
@@ -1327,18 +1328,6 @@ public sealed class AdvisorLoop : IDisposable
             && _client.Hello?["lookahead"]?.GetValue<int>() == 1)
         {
             req.Header["lookahead"] = _analysisMode;
-            if (r.IsMultiplayer && d.Kind == DecisionKind.Rest && d.Actions.Exists(a =>
-                    a.Source.Object is MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption))
-            {
-                try
-                {
-                    var amounts = new JsonArray();
-                    foreach (var player in d.Episode.Run.Players)
-                        amounts.Add((int)MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption.GetHealAmount(player));
-                    req.Header["mend_heals"] = amounts;
-                }
-                catch (Exception error) { Log.Warn($"Mend preview unavailable: {error.Message}"); }
-            }
             if (_searchEnabled && _analysisMode is "balanced" or "deep" && r.State == ScanState.Ask
                 && d.Kind == DecisionKind.Combat && _client.Hello?["combat_search"]?.GetValue<int>() == 1)
             {
@@ -1346,8 +1335,9 @@ public sealed class AdvisorLoop : IDisposable
                 _searchRequested = true;
             }
         }
-        if (r.IsMultiplayer && d.Kind is DecisionKind.Map or DecisionKind.Treasure
-            && _client.Hello?["party_decisions"]?.GetValue<int>() == 1)
+        if (r.IsMultiplayer && ((d.Kind is DecisionKind.Map or DecisionKind.Treasure
+                && _client.Hello?["party_decisions"]?.GetValue<int>() == 1)
+            || (d.Kind == DecisionKind.Rest && _client.Hello?["rest_review"]?.GetValue<int>() == 1)))
         {
             try { PartyDecision.Attach(req, _frames, d); }
             catch (Exception error) { Log.Warn($"party decision unavailable: {error.Message}"); }
@@ -1362,9 +1352,15 @@ public sealed class AdvisorLoop : IDisposable
     private bool MatchesShownCombat(ScanResult scan)
     {
         Decision d = scan.Decision;
+        return d.Context is CombatContext combat && ReferenceEquals(combat.State, _shownCombat)
+            && combat.State.RoundNumber == _shownRound && MatchesShownActions(scan);
+    }
+
+    private bool MatchesShownActions(ScanResult scan)
+    {
+        Decision d = scan.Decision;
         if (scan.State != ScanState.Ask || _shownState != ScanState.Ask || InputLog.Events.Count != 0
-            || d.Context is not CombatContext combat || !ReferenceEquals(combat.State, _shownCombat)
-            || combat.State.RoundNumber != _shownRound || d.Actions.Count != _shownActions.Count)
+            || d.Kind != _shownKind || d.Actions.Count != _shownActions.Count)
         {
             return false;
         }
@@ -1436,7 +1432,7 @@ public sealed class AdvisorLoop : IDisposable
         // The scanner reuses its Decision object, so compare with the saved frame, not planned.
         if (kind is DecisionKind.Combat or DecisionKind.Map or DecisionKind.Treasure or DecisionKind.Rest
             && (current.State != _shownState
-            || FrameSource.ContentHash(_frames.Encode(live, _lastEpisode, _step, _autoSteps)) != _lastHash))
+            || PartyDecision.StateHash(live, _frames.Encode(live, _lastEpisode, _step, _autoSteps)) != _lastHash))
         {
             return false;
         }
@@ -1451,6 +1447,8 @@ public sealed class AdvisorLoop : IDisposable
         {
             return false;
         }
+        if (coop && kind == DecisionKind.Rest && !PartyDecision.CanMend(live, liveRow, _reply))
+            return false;
         return Game.Assist.TryApply(live, liveRow, allowCoop: coop);
     }
 
@@ -1939,6 +1937,7 @@ public sealed class AdvisorLoop : IDisposable
         // The shared chest is a personal recommendation on screen. Only F10 allocates it.
         int joint = acts.Count == 0 || _shownKind == DecisionKind.Treasure ? -1
             : PartyDecision.Row(reply, (int)acts[0]!["row"]!);
+        bool waitingAtCamp = _shownKind == DecisionKind.Rest && reply["party"]?["waiting"] != null;
         List<(HudRow row, int count, int first, int firstOrder)> merged = new List<(HudRow, int, int, int)>();
         for (int i = 0; i < acts.Count; i++)
         {
@@ -1972,7 +1971,7 @@ public sealed class AdvisorLoop : IDisposable
             {
                 h.Text += Labels.Chinese ? $"（同牌{merged[i].count}张）" : $" ({merged[i].count} copies)";
             }
-            h.Best = i == 0 && _shownState == ScanState.Ask;
+            h.Best = i == 0 && _shownState == ScanState.Ask && !waitingAtCamp;
             int first = merged[i].first;
             bool withinTopP = !useTopP || i == 0 || (!h.Banned && cumProb < _cfg.TopP);
             if (rows.Count < _cfg.TopN && withinTopP)
@@ -2014,7 +2013,13 @@ public sealed class AdvisorLoop : IDisposable
             summary = PartyDecision.Summary(party, Labels.Chinese);
             footer = PartyDecision.Detail(party, _shownLabels, Labels.Chinese) + "\n" + footer;
         }
+        else if (multiplayer && _shownKind == DecisionKind.Rest && joint >= 0 && joint < _shownActions.Count
+            && _shownActions[joint].Source.Object is MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption)
+        {
+            summary = Labels.Chinese ? "疗愈缺少团队复核，请手动选择" : "Mend review unavailable. Choose manually.";
+        }
         _hud.SetRows(rows, extra, summary, footer);
+        if (waitingAtCamp) merged.Clear(); // Keep the policy visible without highlighting a premature click.
         MarkOnGameUi(merged);
     }
 

@@ -855,6 +855,8 @@ public static class Assist
         // the choice and resolves healing, hooks and relics on both clients.
         if (a.Payload is not Player ally || !ally.Creature.IsAlive
             || LocalContext.IsMe(ally) || NTargetManager.Instance.IsInSelection) return false;
+        var hp = ally.Creature.CurrentHp;
+        var maxHp = ally.Creature.MaxHp;
         var character = rest.GetCharacterForPlayer(ally);
         if (character == null || !GodotObject.IsInstanceValid(character)) return false;
         var manager = NTargetManager.Instance;
@@ -866,7 +868,8 @@ public static class Assist
             if (manager.IsInSelection && b._executingOption)
             {
                 if (!GodotObject.IsInstanceValid(character) || !ReferenceEquals(character.Player, ally)
-                    || !ally.Creature.IsAlive || !manager.AllowedToTargetNode(character))
+                    || !ally.Creature.IsAlive || !manager.AllowedToTargetNode(character)
+                    || ally.Creature.CurrentHp != hp || ally.Creature.MaxHp != maxHp)
                 {
                     manager.CancelTargeting();
                     return false;
