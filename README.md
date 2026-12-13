@@ -26,7 +26,7 @@
 
 ## Model lookahead / 模型分支推演
 
-**v1.9.0-coop.5** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
+**v1.9.0-coop.6** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
 
 | F11 模式 | 战斗预算 | 局外预算 | 战斗最多连续决策 / 抽样组 |
 |---|---:|---:|---:|
@@ -42,6 +42,8 @@
 - **读数**。主列表百分比表示原模型的动作偏好。推演栏显示本机角色模型对假设局面的通关估值，和联机的团队概览分开。覆盖数为可展示分支数 / 可选动作数。F7 内的「一步」和「下回合」对应不同时间点，请比较同一时间点的数值。清场只表示当前战斗结束。
 - **敌方**。依次显示当前、下一轮、下两轮可见招式的格挡前总伤害和附加意图。多种招式显示可能范围及效果集合，`~` 代表条件或随机，`?` 代表信息不足。后两轮按当前状态分别预测，不保证同时发生。结束掉血取自上游当前回合计算。阶段转换、复活、眩晕阈值、爆炸等按可用的公开标记提示。
 - **战斗**。利用手牌消耗、目标预览、多段攻击、格挡、抽弃牌、部分状态、药水与充能球生成假设。后续动作由同一个模型在副本上选择。联机假定队友不再行动，队友实际行动后重新评估。未知抽牌从可见牌池抽样，敌人只使用上游公开的意图和 FORECAST 候选。推演不读取游戏种子、隐藏牌序或未揭晓的随机结果。
+- **小啃兽** 标准模式下，当前意图和公开招式编号同时吻合时，模拟「攻击并格挡」（单人、双人）和强化加力量，更新下回合伤害。招式数值参考[小啃兽资料](https://slaythespire.wiki.gg/wiki/Slay_the_Spire_2%3ANibbit)与[联机规则](https://slaythespire.wiki.gg/wiki/Multiplayer)，并用本机 v0.115.0 单人、双人实录核对进阶 0。其他怪物的同名意图不会套用这些数值。
+- **提前结束** F7 显示推演中清场或倒下的步数。日志的 `lookahead.search.endings` 记录起手、抽样编号和假设路径，路径里的行号对应每一步各自的局面。没有下一回合的路线不参与下回合估值比较，F10 保留上游推荐。
 - **稳定性**。多组假设下，只有都能到达下回合的可比分支参与「领先次数」。按界面精度并列时不计领先。没有足够可比数据时不显示次数。这个频次不能当作决策正确率或实测胜率。
 - **局外**。选牌与跳过、卡包、已知奖励、商店购买、删牌、升级、休息、公开的确定性预览等按相同地图和库存比较。打铁及商店删牌展示已评估目标的范围。同层估值不包含未结算的额外遗物触发。地图保持资源不变，按原模型下一站逐层展开可见路径，不提前确定问号房间的内容。
 - **覆盖边界**。复杂卡牌脚本、未公开的事件结局、尚未确定数值的敌人行动、特殊阶段及无法可靠模拟的组合可能只显示一步估值、公开提示或原推荐。预算耗尽也会留下未评估的分支。没有进行完整通关率对照实验。启用 `log_decisions` 可在决策日志的 `lookahead` 字段查看已返回的分支。
@@ -52,11 +54,13 @@
 
 在源码目录运行 `python scripts/compare_combat_search.py --checkpoint <本机角色权重.pt> --mode balanced --details <该角色的帧目录>`。可传入多个目录，帧由 `dump_frames` 生成。工具只比较有多个动作的公开战斗帧，逐帧检查上游动作、概率与估值是否保持一致，并统计搜索候选变化、保留原因与耗时。每帧独立评估，缺少实战历史，同一决策可能包含多次刷新。实际操作请对照 `log_decisions` 的 `chosen`、`top3`、`lookahead.search` 和 `advisor.log` 的 `combat search applied`。
 
+在 v0.115.0、进阶 0 的两场双人首战中，用深入模式独立回放 91 帧。旧版有 58 帧无法完成比较。新版其中 48 帧所有起手均能推到下回合，另外 10 帧沿上游原推荐推演会在本回合清场。每帧均来自小啃兽战斗，结果不能外推到其他敌人或整局胜率。
+
 ## Co-op Advisor / 联机顾问
 
-The co-op build **v1.9.0-coop.5** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
+The co-op build **v1.9.0-coop.6** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
 
-联机版 **v1.9.0-coop.5** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
+联机版 **v1.9.0-coop.6** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
 
 - **Team win** averages one estimate per supported seat on a shared view of the map, decks, relics, HP, potions and gold. Each role uses its matching checkpoint. Current hands, private choices and tactical combat state are excluded. This is a run-level estimate with no co-op calibration. The local character model still chooses actions.
 - **团队胜率**按席位等权平均。每个席位由对应角色的模型根据公开地图、牌组、遗物、血量、药水和金币估算。重复角色也分席位计算。这里估的是整局通关前景，不计手牌、私人选项和本回合攻防，尚未用联机样本校准。出牌仍由本机角色模型负责。
