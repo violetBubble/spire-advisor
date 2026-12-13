@@ -53,6 +53,7 @@ from spire.tokenize import (
     batch_to,
     history_width,
 )
+from spire.lookahead import Lookahead, MODES
 from spire.vocab import Catalog, Vocab, make_synthetic_catalog, make_synthetic_vocab
 from ux_guard import UXGuard, UXGuardDecision
 
@@ -1411,6 +1412,8 @@ class GameTrackers:
 class AdvisorEngine:
     """A client's model selection and inference history, guarded by an RLock."""
 
+    _analysis = None
+
     def __init__(
         self,
         ckpt: str | Path,
@@ -2004,6 +2007,7 @@ class AdvisorEngine:
                 "ok": True,
                 "server": "advisor/1",
                 "team_win": True,
+                "lookahead": 1,
                 "server_version": "1.8.0",
                 "reset_flags": int(m.reset_flags),
                 "model": m.summary(),
@@ -2652,8 +2656,39 @@ class AdvisorEngine:
         return {"ok": True, "op": "team_win", "id": header.get("id"), "covered": len(scores),
                 "pwin": sum(scores) / len(scores) if scores else None}
 
+    def _lookahead(self, header, frame_bytes):
+        # No writes to games, cycle bans, last replies, selected model or UXGuard.
+        req_id = header.get("id")
+        response = {"op": "lookahead", "id": req_id, "ok": False, "more": False}
+        with self.lock:
+            pending = self._analysis
+            if (frame_bytes or not pending or pending[0] != req_id
+                    or pending[1] is not self.model):
+                return response
+            self._analysis = None
+            try:
+                if len(pending) == 3:
+                    job = pending[2]
+                else:
+                    _, model, game, mode, payload, actions = pending
+                    track = self.games.get(game)
+                    job = Lookahead(model, parse_frame(payload), actions, mode,
+                                    track.history if track else None)
+                result = job.step()
+                if result["more"]:
+                    self._analysis = (req_id, self.model, job)
+                return dict(response, ok=True, **result)
+            except Exception as error:
+                log.warning("Optional lookahead unavailable: %s", error)
+                return response
+
     def handle_request(self, header: Mapping[str, Any], frame_bytes: bytes) -> dict[str, Any]:
         op = header.get("op")
+        if op == "lookahead":
+            return self._lookahead(header, frame_bytes)
+        # An analysis job belongs only to the last policy request on this socket.
+        if op != "team_win":
+            self._analysis = None
         if op == "team_win":
             return self._team_win(header, frame_bytes)
         if op == "hello":
@@ -2665,7 +2700,7 @@ class AdvisorEngine:
                 raise ValueError("op 'infer' requires 'id'")
             if "game" not in header:
                 raise ValueError("op 'infer' requires 'game'")
-            return self.infer(
+            reply = self.infer(
                 req_id=header["id"],
                 game=header["game"],
                 frame_bytes=frame_bytes,
@@ -2675,6 +2710,11 @@ class AdvisorEngine:
                 peek=header.get("peek", False),
                 game_mode=header.get("game_mode"),
             )
+            mode = header.get("lookahead")
+            if (reply.get("ok") and isinstance(mode, str) and mode in MODES
+                    and not reply.get("character_mismatch") and reply.get("actions")):
+                self._analysis = (header["id"], self.model, header["game"], mode, frame_bytes, reply["actions"])
+            return reply
         if op == "list_models":
             if frame_bytes:
                 raise ValueError(f"op 'list_models' takes no frame bytes, got {len(frame_bytes)}")

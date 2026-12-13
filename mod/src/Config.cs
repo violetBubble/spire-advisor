@@ -77,6 +77,7 @@ public sealed class Config
 
     // ---- In-Game Highlight & Single-Step Assist ----
     [JsonPropertyName("highlight_enabled")] public bool HighlightEnabled { get; set; } = true;
+    [JsonPropertyName("lookahead")] public string Lookahead { get; set; } = "balanced";
     [JsonPropertyName("show_coop_map_route")] public bool ShowCoopMapRoute { get; set; } = true;
     [JsonPropertyName("highlight_top_k")] public int HighlightTopK { get; set; } = 3;
     [JsonPropertyName("assist_click_enabled")] public bool AssistClickEnabled { get; set; } = false;
@@ -236,6 +237,7 @@ public sealed class Config
         {
             TopP = 1.0f;
         }
+        if (Lookahead is not ("off" or "fast" or "balanced" or "deep")) Lookahead = "off";
         HighlightTopK = Math.Clamp(HighlightTopK, 0, 16);
         AutoplayGameMode = NormalizeAutoplayGameMode(AutoplayGameMode);
         AutoplayCharacter = string.IsNullOrWhiteSpace(AutoplayCharacter) ? "AUTO" : AutoplayCharacter.Trim().ToUpperInvariant();
@@ -280,6 +282,7 @@ public sealed class Config
         HudCollapsed = d.HudCollapsed;
         ScanIntervalMs = d.ScanIntervalMs;
         HighlightEnabled = d.HighlightEnabled;
+        Lookahead = d.Lookahead;
         ShowCoopMapRoute = d.ShowCoopMapRoute;
         HighlightTopK = d.HighlightTopK;
         AssistClickEnabled = d.AssistClickEnabled;

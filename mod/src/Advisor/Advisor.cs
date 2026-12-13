@@ -84,6 +84,8 @@ public sealed class AdvisorLoop : IDisposable
     private int _shownRound;
     private string _contextLine = "";
     private JsonObject? _reply;
+    private JsonObject? _analysis, _askedAnalysis;
+    private string _analysisMode = "";
     private double? _runPwin;
     private double _encodeMs;
 
@@ -204,6 +206,12 @@ public sealed class AdvisorLoop : IDisposable
         _settings.Changed = () =>
         {
             _autoPlay.ApplyConfig(_cfg);
+            if (_analysisMode != _cfg.Lookahead)
+            {
+                _client.CancelAnalysis();
+                _analysis = null;
+                _analysisMode = _cfg.Lookahead;
+            }
             _marks.Enabled = _cfg.HighlightEnabled;
             _topBarWinRate.Enabled = _cfg.ShowTopbarWinrate;
             SyncTopBarWinRate();
@@ -368,6 +376,13 @@ public sealed class AdvisorLoop : IDisposable
             CheckReconnect();
             PollControlReplies();
             PollReply();
+            if (_client.Connected && _shownSerial == _serial && _reply != null
+                && _shownState == ScanState.Ask && _client.TakeAnalysis(_serial) is JsonObject report)
+            {
+                _analysis = report;
+                if (ReferenceEquals(_reply, _askedReply)) _askedAnalysis = report;
+                Render();
+            }
             if (!_client.Connected && (_runPwin.HasValue || _coopWinRate.HasOverview))
             {
                 ClearWinRate();
@@ -1131,6 +1146,8 @@ public sealed class AdvisorLoop : IDisposable
         UpdateWinRateDisplay();
         if (r.State == ScanState.Busy)
         {
+            _client.CancelAnalysis();
+            _analysis = null;
             AskDecision = null;
             _marks.Clear();
             _lastMarked = -1;
@@ -1276,6 +1293,7 @@ public sealed class AdvisorLoop : IDisposable
             _askedStep = _step;
             _askedOpen = true;
             _askedReply = null;
+            _askedAnalysis = null;
             _prevAction = -1;
             _prevStepId = -1;
         }
@@ -1295,6 +1313,13 @@ public sealed class AdvisorLoop : IDisposable
             File.WriteAllBytes(Path.Combine(dir, $"{_serial:D5}-{d.Kind}{(r.State == ScanState.Auto ? "-auto" : "")}.bin"), frame);
         }
         _coopWinRate.RecordObservation();
+        _analysis = null;
+        _analysisMode = _cfg.Lookahead;
+        if (_analysisMode != "off" && r.State == ScanState.Ask && !isMapPeek
+            && _client.Hello?["lookahead"]?.GetValue<int>() == 1)
+        {
+            req.Header["lookahead"] = _analysisMode;
+        }
         _client.Post(req);
         Log.Info($"decision #{_serial} {r.State} {d.Kind} actions={d.Actions.Count} prev={loggedPrev} peek={!advanceAsk} encode={_encodeMs:0.00}ms bytes={frame.Length}");
         ConnectionStatus(null);
@@ -1496,6 +1521,7 @@ public sealed class AdvisorLoop : IDisposable
             ["kind"] = _askedKind.ToString(),
             ["pwin"] = reply?["pwin"]?.DeepClone(),
             ["ux_guard_event"] = reply?["ux_guard_event"]?.DeepClone(),
+            ["lookahead"] = _askedAnalysis?.DeepClone(),
             ["top3"] = top,
             ["chosen"] = action,
             ["chosen_label"] = action >= 0 && action < _askedLabels.Count ? _askedLabels[action] : null,
@@ -1598,6 +1624,7 @@ public sealed class AdvisorLoop : IDisposable
         if (_shownState == ScanState.Ask && !_shownMapPeek)
         {
             _askedReply = reply;
+            _askedAnalysis = null;
         }
         ConnectionStatus(null);
         Render();
@@ -1910,7 +1937,13 @@ public sealed class AdvisorLoop : IDisposable
             ? $"熵 {Num(reply["entropy"]):0.00} (归一 {Num(reply["entropy_norm"]):0.00}) · 合法动作 {acts.Count} · 步 {_step} · 编码 {_encodeMs:0.0} ms"
             : $"entropy {Num(reply["entropy"]):0.00} (norm {Num(reply["entropy_norm"]):0.00}) · {acts.Count} legal · step {_step} · encode {_encodeMs:0.0} ms")
             + modelFooter;
-        _hud.SetRows(rows, extra, "", footer);
+        string summary = "";
+        if (_analysis != null && _shownSerial == _serial && _analysisMode != "off")
+        {
+            (summary, string detail) = LookaheadText.Format(_analysis, _shownLabels, Labels.Chinese);
+            if (detail.Length > 0) footer = detail + "\n" + footer;
+        }
+        _hud.SetRows(rows, extra, summary, footer);
         MarkOnGameUi(merged);
     }
 

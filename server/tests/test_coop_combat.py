@@ -102,3 +102,39 @@ class TestCoopCombat(unittest.TestCase):
         self.extra[S.FOE_CALC6_TABLE] = np.array([[2] + [0] * 12 + [int(S.FoeCalc6Flag.WOULD_REVIVE_OR_PHASE)]], dtype=np.int32)
         with self.assertRaises(Unsupported):
             Battle(self.frame(), self.vocab, self.catalog, 42).project(1)
+
+    def test_session_analysis_never_replaces_the_policy(self):
+        from copy import deepcopy
+        from test_server import _build_tiny_engine
+        engine = _build_tiny_engine(vocab=self.vocab, catalog=self.catalog, calc=True, forecast=True)
+        session = engine.new_session()
+        f = self.frame()
+        request = dict(op="infer", id=19, game="offline", lookahead="deep")
+        reply = session.handle_request(request, f.payload)
+        original = deepcopy(reply)
+        state = session.games["offline"]
+        hist = state.history.data.copy()
+        pending = state.pending_recommended
+        self.assertFalse(engine.handle_request({"op": "lookahead", "id": 19}, b"")["ok"])
+        self.assertFalse(session.handle_request({"op": "lookahead", "id": 18}, b"")["ok"])
+        result = session.handle_request({"op": "lookahead", "id": 19}, b"")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["rows"])
+        self.assertNotIn("actions", result)
+        self.assertNotIn("coop_combat", reply)
+        self.assertEqual(original, reply)
+        self.assertEqual(state.pending_recommended, pending)
+        np.testing.assert_array_equal(hist, state.history.data)
+        session.handle_request(dict(request, id=20, peek=True, lookahead="off"), f.payload)
+        self.assertFalse(session.handle_request({"op": "lookahead", "id": 19}, b"")["ok"])
+        self.assertFalse(session.handle_request({"op": "lookahead", "id": 20}, b"")["ok"])
+
+    def test_expired_job_does_no_model_work(self):
+        from types import SimpleNamespace
+        from spire.lookahead import Lookahead
+        model = SimpleNamespace(vocab=self.vocab, catalog=self.catalog)
+        job = Lookahead(model, self.frame(), [dict(row=i, banned=False) for i in range(3)], "balanced")
+        job.deadline = 0
+        report = job.step()
+        self.assertFalse(report["more"])
+        self.assertFalse(report["rows"])

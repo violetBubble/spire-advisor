@@ -283,7 +283,8 @@ public sealed class Hud : IDisposable
             _rowNodes.Add(MakeRow(_rows));
         }
 
-        _extraHeader = MakeLabel(_expandedRoot, "", 12, Muted);
+        _extraHeader = MakeLabel(_expandedRoot, "", 13, ThemeAccent);
+        _extraHeader.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _extraHeader.Visible = false;
         _footer = MakeLabel(_expandedRoot, "", 12, Muted);
         _footer.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -742,8 +743,8 @@ public sealed class Hud : IDisposable
             _rowNodes[i].Root.Visible = false;
         }
         _visibleRowCount = n;
-        _extraHeader.Visible = false;
-        _ = extraTitle;
+        _extraHeader.Text = extraTitle;
+        _extraHeader.Visible = extraTitle.Length > 0;
         _footer.Visible = Detailed && footer.Length > 0;
         _footer.Text = footer;
         ResetSize();

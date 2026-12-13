@@ -36,6 +36,11 @@ public sealed class AdvisorClient : IDisposable
     private Request? _pending;
     private JsonObject? _reply;
     private long _replySerial;
+    // Exactly one preemptible side job. Neither its requests nor replies use the
+    // policy slot consumed by AutoPlay, nor the FIFO reserved for control traffic.
+    private long _analysisSerial = -1;
+    private Request? _analysis;
+    private JsonObject? _analysisResult;
     private readonly Queue<Request> _controlQueue = new Queue<Request>();
     private readonly Queue<(long Serial, JsonObject Reply)> _controlReplies = new Queue<(long, JsonObject)>();
     private volatile JsonObject? _hello;
@@ -67,8 +72,32 @@ public sealed class AdvisorClient : IDisposable
         lock (_lock)
         {
             _pending = r;
+            _analysis = null;
+            _analysisResult = null;
+            _analysisSerial = r.Header["lookahead"] == null ? -1 : r.Serial;
         }
         try { _wake.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    public void CancelAnalysis()
+    {
+        lock (_lock)
+        {
+            _analysisSerial = -1;
+            _analysis = null;
+            _analysisResult = null;
+        }
+    }
+
+    public JsonObject? TakeAnalysis(long serial)
+    {
+        lock (_lock)
+        {
+            if (_analysisSerial != serial) return null;
+            JsonObject? result = _analysisResult;
+            _analysisResult = null;
+            return result;
+        }
     }
 
     /// <summary>Queues a control request (list_models / select_model) that is never superseded by inference frames.</summary>
@@ -77,6 +106,7 @@ public sealed class AdvisorClient : IDisposable
         if (_stop) return;
         lock (_lock)
         {
+            if ((string?)r.Header["op"] != "team_win") CancelAnalysis();
             if (_controlQueue.Count < 16)
             {
                 _controlQueue.Enqueue(r);
@@ -181,6 +211,7 @@ public sealed class AdvisorClient : IDisposable
                     {
                         _pending = null;
                         _reply = null;
+                        CancelAnalysis();
                         _controlQueue.Clear();
                         _controlReplies.Clear();
                     }
@@ -195,7 +226,7 @@ public sealed class AdvisorClient : IDisposable
                     while (!_stop)
                     {
                         Request? r = null;
-                        bool isControl = false;
+                        bool isControl = false, isAnalysis = false;
                         lock (_lock)
                         {
                             if (_controlQueue.Count > 0)
@@ -207,6 +238,12 @@ public sealed class AdvisorClient : IDisposable
                             {
                                 r = _pending;
                                 _pending = null;
+                            }
+                            else if (_analysis != null)
+                            {
+                                r = _analysis;
+                                _analysis = null;
+                                isAnalysis = true;
                             }
                         }
                         if (r == null)
@@ -227,8 +264,24 @@ public sealed class AdvisorClient : IDisposable
                             }
                             else
                             {
-                                _reply = reply;
-                                _replySerial = r.Serial;
+                                if (!isAnalysis)
+                                {
+                                    _reply = reply;
+                                    _replySerial = r.Serial;
+                                }
+                                if (_analysisSerial == r.Serial && reply["ok"]?.GetValue<bool>() == true
+                                    && reply["id"]?.GetValue<long>() == r.Serial)
+                                {
+                                    if (isAnalysis) _analysisResult = reply;
+                                    if (!isAnalysis || reply["more"]?.GetValue<bool>() == true)
+                                    {
+                                        _analysis = new Request
+                                        {
+                                            Serial = r.Serial,
+                                            Header = new JsonObject { ["op"] = "lookahead", ["id"] = r.Serial },
+                                        };
+                                    }
+                                }
                             }
                         }
                     }
