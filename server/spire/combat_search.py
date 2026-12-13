@@ -93,6 +93,7 @@ class CombatSearch:
         self.reused = 0
         self.reason = "running"
         self.unsupported = False
+        self.endings = {}
         self.queue = []
         self.leaves = {}
         self.begin_sweep()
@@ -102,7 +103,14 @@ class CombatSearch:
         self.leaves = {}
 
     def stop(self, reason):
-        self.reason = "incomplete" if self.unsupported else reason
+        if self.unsupported:
+            self.reason = "incomplete"
+        elif self.endings:
+            # A known combat ending is distinct from an unknown effect.
+            # It has no next-turn value and cannot participate in backups.
+            self.reason = "terminal"
+        else:
+            self.reason = reason
         self.job.finished = True
         self.queue.clear()
 
@@ -131,9 +139,11 @@ class CombatSearch:
         board = Battle(frame, model.vocab, model.catalog, seed)
         child = board.project(row)
         if board.finished:
+            self.endings[walk.root] = dict(row=walk.root, outcome=board.finished,
+                                           scenario=scenario, path=[e.row for e in walk.trace])
             if len(walk.trace) == 1 and not self.job.paired:
                 self.job.results[walk.root] = dict(row=walk.root, outcome=board.finished)
-            raise Unsupported()
+            return None, True
         return child, board.end
 
     def batch(self, limit):
@@ -148,6 +158,8 @@ class CombatSearch:
             edge = walk.trace[-1]
             try:
                 frame, settled = self.project(walk)
+                if frame is None:
+                    continue
                 known = edge.children.get(frame.payload)
                 if known is not None:
                     self.reused += 1
@@ -178,8 +190,8 @@ class CombatSearch:
         if job.expired():
             self.stop("budget")
         elif not self.queue:
-            if len(self.leaves) != len(self.edges):
-                self.stop("incomplete")
+            if self.endings or len(self.leaves) != len(self.edges):
+                self.stop("terminal" if self.endings else "incomplete")
                 return
             # Commit all roots together. Never back up a partial sample.
             for trace, value in self.leaves.values():
@@ -197,6 +209,8 @@ class CombatSearch:
         original = self.edges[0].row
         result = dict(original=original, reason=self.reason, sweeps=len(job.paired),
                       nodes=self.expanded, backups=self.backups, cache_hits=self.reused)
+        if self.endings:
+            result["endings"] = list(self.endings.values())
         if not job.finished or self.reason not in ("complete", "budget"):
             return result
         if len(job.paired) < 2:

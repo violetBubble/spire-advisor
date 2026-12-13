@@ -107,7 +107,25 @@ class SearchTests(unittest.TestCase):
         job = self.job()
         result = self.finish(job)
         self.assertNotIn("choice", result)
+        self.assertEqual(result["reason"], "terminal")
+        self.assertEqual(result["endings"], [dict(row=1, outcome="clear", scenario=0, path=[1])])
         self.assertEqual(job.results[1]["outcome"], "clear")
+        self.assertEqual(result["backups"], 0)
+
+    def test_clear_after_a_followup_has_a_path_but_no_synthetic_value(self):
+        self.fixture.seats[1, S.SeatCol.ENERGY] = 2
+        self.fixture.creatures[2, S.CreatureCol.HP] = 9
+        def prefer_play(frames, **kwargs):
+            _, logits, values, _, samples = self.forward(frames, **kwargs)
+            for z in logits:
+                z[-1] = 1
+            return None, logits, values, None, samples
+        self.model.forward_batch_with_trunk = prefer_play
+        job = self.job()
+        result = self.finish(job)
+        self.assertEqual(result["reason"], "terminal")
+        self.assertIn(dict(row=2, outcome="clear", scenario=0, path=[2, 1]), result["endings"])
+        self.assertNotIn("choice", result)
         self.assertEqual(result["backups"], 0)
 
     def test_search_session_isolated_and_cancelled_by_fresh_observation(self):

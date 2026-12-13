@@ -98,6 +98,60 @@ class TestCoopCombat(unittest.TestCase):
         with self.assertRaises(Unsupported):
             Battle(f, self.vocab, self.catalog, 42).project(0)
 
+    def nibbit(self, hiss, ascension=0):
+        self.g.update({S.G.GAME_MODE: self.vocab.id("enum:GameMode", "Standard"),
+                       S.G.ASCENSION: ascension})
+        self.creatures[2, S.CreatureCol.MODEL_ID] = self.vocab.id("monster", "NIBBIT")
+        atk, guard, buff = self.vocab.ids("enum:IntentType", ["Attack", "Defend", "Buff"])
+        first = [2, 0, atk, 1, 0, -1, 12 + int(ascension >= 9), -1, -1, 1]
+        second = [[2, 0, atk, 1, 0, -1, 6, -1, -1, 1],
+                  [2, 1, guard, 0, 0, -1, -1, -1, -1, 1]]
+        third = [2, 0, buff, 0, 0, -1, -1, -1, -1, 1]
+        incoming = 0 if hiss else 6
+        self.turn[0, [S.TurnCol.BLOCK, S.TurnCol.INCOMING, S.TurnCol.HP_LOSS_NOW]] = 0, incoming, incoming
+        nxt = first + [1, 0, 1, 0, 10000, 1, 3] if hiss else third + [1, 0, 1, 0, 10000, 3, 2]
+        self.extra = {S.Table.INTENTS: np.array([third] if hiss else second, dtype=np.int32),
+                      S.FORECAST_TABLE: np.array([nxt], dtype=np.int32)}
+
+    def test_slice_applies_attack_once_and_replaces_old_block(self):
+        for asc, expected in ((0, 10), (8, 12)):
+            self.nibbit(False, asc)
+            self.creatures[2, S.CreatureCol.BLOCK] = 4
+            child = Battle(self.frame(), self.vocab, self.catalog, 0).project(0)
+            self.assertEqual(child.table(S.Table.CREATURES)[2, S.CreatureCol.BLOCK], expected)
+            self.assertEqual(child.table(S.Table.SEATS)[1, S.SeatCol.HP], 54)
+            self.assertEqual(child.turn[0, S.TurnCol.INCOMING], 0)
+            parse_frame(child.payload, verify_hashes=True)
+
+    def test_hiss_updates_strength_and_visible_attack_without_mutating_forecast(self):
+        for asc, gain, hit in ((0, 2, 14), (8, 2, 14), (9, 3, 16)):
+            self.nibbit(True, asc)
+            f = self.frame()
+            before = f.forecast.copy()
+            child = Battle(f, self.vocab, self.catalog, 0).project(0)
+            self.assertEqual(child.table(S.Table.SEATS)[1, S.SeatCol.HP], 60)
+            self.assertEqual(child.table(S.Table.INTENTS)[0, S.IntentCol.DMG_SEAT0], -1)
+            self.assertEqual(child.turn[0, S.TurnCol.INCOMING], hit)
+            self.assertEqual(child.turn[0, S.TurnCol.HP_LOSS_NOW], hit)
+            power = child.table(S.Table.POWERS)[0]
+            self.assertEqual(power[S.PowerCol.APPLIER_ROW], 2)
+            self.assertEqual(power[S.PowerCol.POWER_ID], self.vocab.id("power", "STRENGTH_POWER"))
+            self.assertEqual(power[S.PowerCol.AMOUNT], gain)
+            np.testing.assert_array_equal(f.forecast, before)
+            parse_frame(child.payload, verify_hashes=True)
+
+    def test_unknown_buff_never_inherits_hiss_effects(self):
+        for col, bad in ((S.ForecastCol.SHOWN_ORD, 2), (S.ForecastCol.DMG_SEAT1, 15),
+                         (S.ForecastCol.CLASS, S.ForecastClass.CONDITIONAL)):
+            self.nibbit(True)
+            self.extra[S.FORECAST_TABLE][0, col] = bad
+            with self.assertRaises(Unsupported):
+                Battle(self.frame(), self.vocab, self.catalog, 0).project(0)
+        self.nibbit(True)
+        self.creatures[2, S.CreatureCol.MODEL_ID] = self.vocab.id("monster", "JAW_WORM")
+        with self.assertRaises(Unsupported):
+            Battle(self.frame(), self.vocab, self.catalog, 0).project(0)
+
     def test_phase_has_no_synthetic_win(self):
         self.creatures[2, S.CreatureCol.HP] = 9
         self.extra[S.FOE_CALC6_TABLE] = np.array([[2] + [0] * 12 + [int(S.FoeCalc6Flag.WOULD_REVIVE_OR_PHASE)]], dtype=np.int32)

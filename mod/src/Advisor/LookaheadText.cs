@@ -42,6 +42,7 @@ internal static class LookaheadText
 
     private static string SearchReason(string? reason, bool zh) => reason switch
     {
+        "terminal" => zh ? "分支提前结束 · 保留原推荐" : "Early outcome · Keep policy",
         "incomplete" => zh ? "分支未能全部推到下回合" : "Incomplete projections",
         "insufficient" => zh ? "完整比较不足两组" : "Fewer than two comparisons",
         "identical" => zh ? "各组估值重复" : "Identical comparisons",
@@ -90,6 +91,7 @@ internal static class LookaheadText
         if (report["compared"] is JsonValue compared)
             lines.Add(zh ? $"相同假设下比较 {compared} 项，平局不计领先" : $"Comparing {compared} options, ties excluded");
         var seen = new HashSet<string>();
+        var endings = report["search"]?["endings"] as JsonArray;
         foreach (JsonObject item in rows.OfType<JsonObject>())
         {
             int idx = (int)item["row"]!;
@@ -109,6 +111,13 @@ internal static class LookaheadText
                     value += zh ? $" · 领先 {first}/{report["scenarios"]}" : $" · First {first}/{report["scenarios"]}";
             }
             else continue;
+            if (endings?.FirstOrDefault(e => (int?)e?["row"] == idx) is JsonObject end
+                && end["path"] is JsonArray { Count: > 1 } path)
+            {
+                bool clear = (string?)end["outcome"] == "clear";
+                value += zh ? $" · 推演第{path.Count}步{(clear ? "清场" : "倒下")}"
+                    : $" · Step {path.Count} {(clear ? "clear" : "down")}";
+            }
             string line = labels[idx] + "  " + value;
             if (seen.Add(line)) lines.Add(line);
         }

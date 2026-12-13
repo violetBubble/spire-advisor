@@ -37,7 +37,8 @@ def compare(engine, frame, mode):
     row = base["actions"][0]["row"]
     reason = search.get("reason", "ineligible" if result.get("ok") else "unavailable")
     return dict(original=row, candidate=search.get("choice", row), reason=reason,
-                sweeps=search.get("sweeps", 0), elapsed_ms=elapsed)
+                sweeps=search.get("sweeps", 0), elapsed_ms=elapsed,
+                endings=search.get("endings", []))
 
 
 def main():

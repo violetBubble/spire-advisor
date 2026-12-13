@@ -456,6 +456,53 @@ class Battle(Board):
         return max(0, raw + int(before[U.END_DMG]) - int(before[U.END_BLOCK])
                    - int(self.hero[R.BLOCK])) + int(before[U.END_LOSS])
 
+    def enemy_move(self, who, selected):
+        """Apply known effects of the current public move before the next draw.
+
+        Damage to the player was already counted by loss(). The forecast's
+        damage preview uses current powers, before the monster acts.
+        """
+        enemy = self.units[who]
+        enemy[R.BLOCK] = 0
+        shown = [r for r in self.tables[T.INTENTS] if r[I.OWNER_ROW] == who]
+        intents = tuple(name(self.v, "enum:IntentType", r[I.INTENT_TYPE]) for r in shown)
+        require(intents)
+        if all(i in ("Attack", "Stun") for i in intents):
+            return
+
+        # Nibbit (v0.115.0). Require both the visible icons and the public
+        # move IDs. Never apply these amounts to generic Defend/Buff icons.
+        require(name(self.v, "monster", enemy[R.MODEL_ID]) == "NIBBIT"
+                and name(self.v, "enum:GameMode", self.g[G.GAME_MODE]) == "Standard"
+                and len(selected) == 1)
+        nxt = selected[0]
+        require(nxt[F.CLASS] == S.ForecastClass.FIXED and nxt[F.PROB] == S.FORECAST_PROB_ONE)
+        move = int(nxt[F.SHOWN_ORD]), int(nxt[F.MOVE_ORD])
+        next_type = name(self.v, "enum:IntentType", nxt[F.INTENT_TYPE])
+        asc = int(self.g[G.ASCENSION])
+        require(0 <= asc <= 10)
+        if intents == ("Attack", "Defend") and move == (2, 3) and next_type == "Buff":
+            # Slice. The recorded solo and two-player multipliers are 1 and 2.
+            require(self.src.n_seats in (1, 2) and shown[0][I.HITS] == 1 and nxt[F.HITS] == 0)
+            enemy[R.BLOCK] = (6 if asc >= 8 else 5) * self.src.n_seats
+            return
+
+        # Hiss precedes Butt. Validate the unbuffed preview before changing
+        # it, including when an existing Weak stack expires on this turn.
+        require(intents == ("Buff",) and move == (3, 1) and next_type == "Attack" and nxt[F.HITS] == 1)
+        weak = self.amount(who, "WEAK_POWER")
+        before = (13 if asc >= 9 else 12) + self.amount(who, "STRENGTH_POWER")
+        gain = 3 if asc >= 9 else 2
+        require(before > 0)
+        for seat in range(self.src.n_seats):
+            col = F.DMG_SEAT0 + seat
+            if nxt[col] < 0:
+                continue
+            require(nxt[col] == before or (weak > 0 and nxt[col] == before * 3 // 4))
+            nxt[col] = (before + gain) * 3 // 4 if weak > 1 else before + gain
+        self.grant(who, "STRENGTH_POWER", gain)
+        self.power(who, "STRENGTH_POWER")[W.APPLIER_ROW] = who
+
     def advance(self):
         # Stop after the following player draw. No joint path is inferred
         # from the two *marginal* forecast tables.
@@ -478,13 +525,9 @@ class Battle(Board):
             require(moves and who not in self.stopped)
             selected = rng.choices(moves, weights=[int(m[0][F.PROB]) for m in moves])[0]
             enemy = self.units[who]
-            # Buff/debuff magnitude, summons, statuses and phase transitions
-            # are not specified by the icon alone. Keep the visible forecast
-            # in the HUD, but decline to fabricate the resulting state.
-            shown = [r for r in self.tables[T.INTENTS] if r[I.OWNER_ROW] == who]
-            require(shown and all(name(self.v, "enum:IntentType", r[I.INTENT_TYPE])
-                                  in ("Attack", "Stun") for r in shown))
-            enemy[R.BLOCK] = 0
+            # Never edit the source frame or another branch's forecast.
+            selected = [r.copy() for r in selected]
+            self.enemy_move(who, selected)
             if enemy[R.POISON_NEXT_TURN] > 0:
                 enemy[R.HP] -= enemy[R.POISON_NEXT_TURN]
                 require(enemy[R.HP] > 0)
@@ -538,6 +581,9 @@ class Battle(Board):
             for t, off, count in ((T.POWERS, R.POWER_OFF, R.POWER_CNT), (T.INTENTS, R.INTENT_OFF, R.INTENT_CNT)):
                 rows = [j for j, r in enumerate(self.tables[t]) if r[0] == i]
                 unit[off], unit[count] = (rows[0], len(rows)) if rows else (-1, 0)
+                if t == T.POWERS and self.end:
+                    for order, idx in enumerate(rows):
+                        self.powers[idx][W.ORDER] = order
         for zone, column in ((Zone.HAND, P.HAND_COUNT), (Zone.DRAW, P.DRAW_COUNT),
                              (Zone.DISCARD, P.DISCARD_COUNT), (Zone.EXHAUST, P.EXHAUST_COUNT)):
             self.me[column] = sum(int(r[C.COUNT]) for r in self.cards
