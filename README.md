@@ -26,7 +26,7 @@
 
 ## Model lookahead / 模型分支推演
 
-**v1.9.0-coop.6** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
+**v1.9.0-coop.7** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
 
 | F11 模式 | 战斗预算 | 局外预算 | 战斗最多连续决策 / 抽样组 |
 |---|---:|---:|---:|
@@ -35,7 +35,7 @@
 | 均衡 Balanced（默认） | 500 ms | 1500 ms | 7 / 4 |
 | 深入 Deep | 2000 ms | 5000 ms | 12 / 16 |
 
-- **如何开启** 在 F11 选择「均衡」或「深入」，再开启「战斗树搜索（实验）」。默认关闭，切换后从下一次推理请求生效。快速模式只做一次抽样，仅供查看。F9、高亮和主列表始终使用上游推荐，F10 的局外操作保持原样。
+- **如何开启** 在 F11 选择「均衡」或「深入」，再开启「战斗树搜索（实验）」。默认关闭，切换后从下一次推理请求生效。快速模式只做一次抽样，仅供查看。战斗中的 F9、高亮和主列表保留上游推荐。联机路线和共享宝箱的团队决策独立生效。
 - **F10 何时改选** 每组假设覆盖所有合法起手，后续用 PUCT 树搜索，模型策略引导探索，在下一回合抽牌后用同一角色模型的 P(Win) 估值回传。至少两组完整比较且估值向量有差异，候选的平均估值最高，并在每组按显示精度都并列或独占第一、严格超过原推荐，才可能改选。没有给攻击、防御、结束回合或任何牌额外加减分。
 - **保留原推荐的情况** 上游 UXGuard 干预、强制选择、危险阶段标记、分支不完整、清场或倒下导致估值时间点不同、样本不足或结论不稳定。F7 显示比较组数与结果。主面板出现「自动候选」时，F10 仍会在点击前复核现场，局面变化后重新决策。
 - **耗时** 推演与 F10 点击延迟并行。树搜索等待从收到原推荐开始，均衡最多 500 ms，深入最多 2 秒。到时没有最终报告就执行原推荐。已开始的模型批次可能稍晚结束，新局面会抢占后续计算。
@@ -45,10 +45,10 @@
 - **小啃兽** 标准模式下，当前意图和公开招式编号同时吻合时，模拟「攻击并格挡」（单人、双人）和强化加力量，更新下回合伤害。招式数值参考[小啃兽资料](https://slaythespire.wiki.gg/wiki/Slay_the_Spire_2%3ANibbit)与[联机规则](https://slaythespire.wiki.gg/wiki/Multiplayer)，并用本机 v0.115.0 单人、双人实录核对进阶 0。其他怪物的同名意图不会套用这些数值。
 - **提前结束** F7 显示推演中清场或倒下的步数。日志的 `lookahead.search.endings` 记录起手、抽样编号和假设路径，路径里的行号对应每一步各自的局面。没有下一回合的路线不参与下回合估值比较，F10 保留上游推荐。
 - **稳定性**。多组假设下，只有都能到达下回合的可比分支参与「领先次数」。按界面精度并列时不计领先。没有足够可比数据时不显示次数。这个频次不能当作决策正确率或实测胜率。
-- **局外**。选牌与跳过、卡包、已知奖励、商店购买、删牌、升级、休息、公开的确定性预览等按相同地图和库存比较。打铁及商店删牌展示已评估目标的范围。同层估值不包含未结算的额外遗物触发。地图保持资源不变，按原模型下一站逐层展开可见路径，不提前确定问号房间的内容。
+- **局外**。选牌与跳过、卡包、已知奖励、商店购买、删牌、升级、休息、公开的确定性预览等按相同地图和库存比较。打铁及商店删牌展示已评估目标的范围。同层估值不包含未结算的额外遗物触发。地图保持资源不变，按单人模型或团队推荐逐层展开可见路径，不提前确定问号房间的内容。
 - **覆盖边界**。复杂卡牌脚本、未公开的事件结局、尚未确定数值的敌人行动、特殊阶段及无法可靠模拟的组合可能只显示一步估值、公开提示或原推荐。预算耗尽也会留下未评估的分支。没有进行完整通关率对照实验。启用 `log_decisions` 可在决策日志的 `lookahead` 字段查看已返回的分支。
 
-**Experimental combat search** is off by default. Select Balanced or Deep in F11 and enable Combat search to let F10 use it. F7 shows the result. The HUD ranking, highlights, F9 and non-combat decisions keep the upstream policy. Each sweep covers every legal first action. PUCT uses the same model for continuations and backs up its next-turn P(Win) estimates. An alternative must beat the original and share the lead in every complete comparison, with at least two distinct sets of estimates. Upstream guard decisions take priority. Unknown outcomes, insufficient evidence and missing reports keep the original choice. The client checks the live state before acting. Public forecasts and sampled draws are conditional on allies holding. These comparisons do not establish a higher win rate.
+**Experimental combat search** is off by default. Select Balanced or Deep in F11 and enable Combat search to let F10 use it. F7 shows the result. Combat highlights, F9 and the combat HUD keep the upstream policy. Co-op maps and shared chests use team recommendations independently. Each sweep covers every legal first action. PUCT uses the same model for continuations and backs up its next-turn P(Win) estimates. An alternative must beat the original and share the lead in every complete comparison, with at least two distinct sets of estimates. Upstream guard decisions take priority. Unknown outcomes, insufficient evidence and missing reports keep the original choice. The client checks the live state before acting. Public forecasts and sampled draws are conditional on allies holding. These comparisons do not establish a higher win rate.
 
 ### 离线复核
 
@@ -58,9 +58,9 @@
 
 ## Co-op Advisor / 联机顾问
 
-The co-op build **v1.9.0-coop.6** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
+The co-op build **v1.9.0-coop.7** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
 
-联机版 **v1.9.0-coop.6** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
+联机版 **v1.9.0-coop.7** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
 
 - **Team win** averages one estimate per supported seat on a shared view of the map, decks, relics, HP, potions and gold. Each role uses its matching checkpoint. Current hands, private choices and tactical combat state are excluded. This is a run-level estimate with no co-op calibration. The local character model still chooses actions.
 - **团队胜率**按席位等权平均。每个席位由对应角色的模型根据公开地图、牌组、遗物、血量、药水和金币估算。重复角色也分席位计算。这里估的是整局通关前景，不计手牌、私人选项和本回合攻防，尚未用联机样本校准。出牌仍由本机角色模型负责。
@@ -68,13 +68,11 @@ The co-op build **v1.9.0-coop.6** targets Slay the Spire 2 **v0.115.0**. The hos
 - 将鼠标悬停在 HUD、折叠条或顶栏的胜率上，可查看已评估的席位数。建议各端放入相同的全队角色权重和对应模式的模型。权重不全时只平均可评估的席位，全部缺失或服务端版本过旧时显示**本机估算**。各端异步刷新，刚出牌、领奖或切换房间时可能短暂不同。
 - Click the estimate to display a seat's **resource impact** in percentage points (pp). It compares the current estimate to replacing the seat's HP, potions and gold score with the other players' mean.
 - 点击可切换到**资源影响**。固定模型基准，用其余队友的平均资源分替代该席位的分数，再比较团队估值。例如当前估值 62%，替代后 60%，显示 `+2.0 pp`（高 2 个百分点）。资源分只看血量比例、药水数量和金币，不衡量输出、支援或操作水平。
-- The HUD and highlights use upstream actions, including UXGuard. F10 follows them by default. Only the optional combat search can propose a different action. Legacy combat heuristics and vote-based map reranking are disabled.
-- 战斗和地图均保留上游推荐、概率及上游 UXGuard。仅开启实验搜索时 F10 战斗才可能改选。旧版联机战斗修正设置已失效。
-
-- The co-op map follows the upstream pick and extends it with projected choices as time permits. Use **Co-op Route** in F11 settings to toggle the route. F6 controls action highlights.
-- 联机地图从原推荐出发，随预算逐层延伸预览线，最长可到当前幕 Boss。F11 设置里的「联机路线」单独控制路线显示，F6 控制动作高亮。
-- The route beyond the next room is a visual preview only. F10 votes for the upstream recommendation.
-- 后续路线只作地图预览，F10 按上游推荐投票。
+- **团队路线** 联机地图按坐标对齐路线，用各席位角色模型在公开局面下的动作概率等权平均。每人一票，重复角色也各自计算。F10 只投下一站。推演开启时，后续路线也逐层采用相同方法，F11 的「联机路线」控制预览线显示。团队偏好不代表通关概率。
+- **共享宝箱** 每个角色模型分别评估公开的遗物选项。在已投票的队员保留原选择、其他队员各拿不同遗物的前提下，选择全队偏好概率之和最高的方案。相同总分按席位和宝箱槽位顺序决定。这个方法衡量模型偏好，不能直接说明遗物能提升多少胜率。个人奖励和商店不参与分配。
+- **显示与执行** 团队建议排在首位，高亮和 F10 使用同一项。列表中的百分比保留本机模型原值，F7 可看各席位的路线偏好或遗物分配。两端需使用相同的 Mod、服务端和全队角色权重，公开状态相同时才可比较。任一角色缺少兼容权重、上游强制选择或候选不一致时保留本机推荐。若本机优先用药，操作后重新计算。决策日志的 `party` 字段保留团队选择，`top3` 记录本机模型的原始排序。
+- **火堆** 「休息」给自己回血，「疗愈」列出可选队友并标明席位。模型自主选择，F10 通过游戏的选人界面执行。推演按目标的实际治疗量和生命上限估算，未计入后续额外触发。
+- **Team choices** Each seat's model scores the same public options independently. Map votes and route previews use the mean travel policy. Shared chests maximize the sum of preferences over distinct picks, respecting existing votes. The recommended row comes first while percentages retain the local model's probabilities. F7 shows the joint decision. Use matching checkpoints for every role on both clients. Missing models or incompatible observations keep the local choice. Rest heals yourself and Mend targets a teammate through the game's targeting UI.
 - Each game client selects its model independently, including when two clients share one inference server.
 - 每个客户端独立选模，本地双开时可共用一个推理服务。
 - Recommendations for targeted potions and co-op cards identify teammates by name and seat.

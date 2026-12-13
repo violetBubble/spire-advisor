@@ -136,6 +136,9 @@ public static class UiLocator
                     Add(into, a.Verb == Verb.Proceed
                         ? rest.ProceedButton
                         : Assist.FindAll<NRestSiteButton>(rest).FirstOrDefault(b => GodotObject.IsInstanceValid(b) && !b.IsQueuedForDeletion() && ReferenceEquals(b.Option, a.Source.RestOption)), 0);
+                    if (a.Verb == Verb.ChooseOption && a.Payload is Player ally
+                        && rest.GetCharacterForPlayer(ally) is { } character && GodotObject.IsInstanceValid(character))
+                        Add(into, character.Hitbox, 1);
                 }
                 return;
             }

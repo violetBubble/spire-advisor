@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using SpireAdvisor.Net;
@@ -56,6 +57,17 @@ internal static class PartyDecision
             && actions.Any(a => (int?)a?["row"] == row && (bool?)a?["banned"] == false))
             return row;
         return original;
+    }
+
+    public static string Detail(JsonObject party, IReadOnlyList<string> labels, bool zh)
+    {
+        string note = zh ? "首项为团队建议，列表百分比为本机模型偏好。" : "Team pick first. Percentages show local policy.";
+        if (party["assignments"] is JsonArray rows)
+            return note + "\n" + string.Join("\n", rows.Select((r, i) =>
+                (int?)r is int idx && idx >= 0 && idx < labels.Count ? $"P{i + 1}  {labels[idx]}" : ""));
+        if (party["support"] is JsonArray support)
+            return note + "\n" + string.Join("  ", support.Select((p, i) => $"P{i + 1}  {(double)p!:P1}"));
+        return note;
     }
 
     public static string Summary(JsonObject party, bool zh)

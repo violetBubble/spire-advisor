@@ -25,7 +25,7 @@ namespace SpireAdvisor;
 [ModInitializer("Init")]
 public static class Entry
 {
-    public const string Version = "1.9.0-coop.6";
+    public const string Version = "1.9.0-coop.7";
 
     public static bool IsBetaVersion =>
         Version.Contains("beta", StringComparison.OrdinalIgnoreCase)

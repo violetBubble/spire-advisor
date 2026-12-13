@@ -28,7 +28,7 @@ internal static class MapRoute
     }
 
     // Draw only the actual recommendation, then contiguous edges proposed
-    // by the same model on public map projections. Never break a fork locally.
+    // by the server on public map projections. Never break a fork locally.
     public static IReadOnlyList<MapPoint> Preview(RunState run, MapPoint? first, System.Text.Json.Nodes.JsonArray? path)
     {
         var result = new List<MapPoint>();

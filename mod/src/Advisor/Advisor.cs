@@ -2011,7 +2011,7 @@ public sealed class AdvisorLoop : IDisposable
         if (reply["party"] is JsonObject party)
         {
             summary = PartyDecision.Summary(party, Labels.Chinese);
-            footer = (Labels.Chinese ? "首项为团队建议，列表百分比为本机模型偏好。" : "Team pick first. Percentages show local policy.") + "\n" + footer;
+            footer = PartyDecision.Detail(party, _shownLabels, Labels.Chinese) + "\n" + footer;
         }
         _hud.SetRows(rows, extra, summary, footer);
         MarkOnGameUi(merged);
