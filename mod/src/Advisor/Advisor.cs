@@ -1377,6 +1377,9 @@ public sealed class AdvisorLoop : IDisposable
             || _shownKind != DecisionKind.Combat || _shownState != ScanState.Ask || _shownMapPeek
             || AskReply is not JsonObject reply || reply["ux_guard_event"] != null)
             return true;
+        // Hazard warnings and upstream guard decisions can still have an
+        // ordinary display-only preview. Never wait for those previews.
+        if (_analysis != null && _analysis["search"] == null) return true;
         if (_analysis == null || _analysis["more"]?.GetValue<bool>() == true)
             return _clock.Elapsed.TotalMilliseconds >= _searchUntil;
         if (_analysis["id"]?.GetValue<long>() == _serial && _analysis["more"]?.GetValue<bool>() == false

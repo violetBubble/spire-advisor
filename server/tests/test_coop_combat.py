@@ -62,11 +62,12 @@ class TestCoopCombat(unittest.TestCase):
         self.extra = {}
 
     def frame(self):
+        calc6 = S.FOE_CALC6_TABLE in self.extra
         return parse_frame(_pack_obs_frame(
             vocab_hash=self.vocab.hash, catalog_hash=self.catalog.hash,
             powers=self.powers, relics=self.relics, include_forecast=True, include_calc=True,
-            include_struct_ref=bool(self.extra), include_public_v2=bool(self.extra),
-            include_calc5=bool(self.extra), include_calc6=bool(self.extra),
+            include_struct_ref=calc6, include_public_v2=calc6,
+            include_calc5=calc6, include_calc6=calc6,
             global_overrides=self.g, table_overrides={
                 S.Table.SEATS: self.seats, S.Table.CREATURES: self.creatures, S.Table.CARDS: self.cards,
                 S.Table.ACTIONS: self.actions, S.Table.VARS: self.vars,

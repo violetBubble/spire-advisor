@@ -40,6 +40,16 @@ internal static class LookaheadText
             + (parts.Count == 0 ? "0" : string.Join("+", parts.Distinct()));
     }
 
+    private static string SearchReason(string? reason, bool zh) => reason switch
+    {
+        "incomplete" => zh ? "分支未能全部推到下回合" : "Incomplete projections",
+        "insufficient" => zh ? "完整比较不足两组" : "Fewer than two comparisons",
+        "identical" => zh ? "各组估值重复" : "Identical comparisons",
+        "mixed" => zh ? "各组结论不一致" : "Mixed outcomes",
+        "policy" => zh ? "原推荐均值最高" : "Policy leads on average",
+        _ => zh ? "保留原推荐" : "Keep policy",
+    };
+
     private static string Percent(JsonNode value) => ((double)value * 100).ToString("0.0") + "%";
 
     public static (string, string) Format(JsonObject report, IReadOnlyList<string> labels, bool zh)
@@ -73,7 +83,7 @@ internal static class LookaheadText
             if (search["choice"] is JsonValue choice && choice.TryGetValue(out int row) && row >= 0 && row < labels.Count)
                 summary = (zh ? "自动候选 → " : "Autoplay → ") + labels[row] + " · " + summary;
             else if (report["more"]?.GetValue<bool>() == false)
-                basis += zh ? " · 保留原推荐" : " · Keep policy";
+                basis += " · " + SearchReason((string?)search["reason"], zh);
         }
         if (combat && (bool)report["coop"]!) basis += zh ? " · 假设队友不再行动" : " · Allies hold";
         lines.Add($"{basis} · {report["elapsed_ms"]} ms");

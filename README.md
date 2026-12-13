@@ -26,7 +26,7 @@
 
 ## Model lookahead / 模型分支推演
 
-**v1.9.0-coop.4** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
+**v1.9.0-coop.5** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
 
 | F11 模式 | 战斗预算 | 局外预算 | 战斗最多连续决策 / 抽样组 |
 |---|---:|---:|---:|
@@ -35,7 +35,10 @@
 | 均衡 Balanced（默认） | 500 ms | 1500 ms | 7 / 4 |
 | 深入 Deep | 2000 ms | 5000 ms | 12 / 16 |
 
-- **操作不变**。F9、F10、高亮和主列表使用上游原始输出，包括上游 UXGuard。推演走单独的请求和结果通道，模型先返回原推荐，F10 照常计时。新局面优先，已发出的一小批推理会先跑完，实际耗时可能略超预算。切换模式后从下一次请求生效。
+- **如何开启** 在 F11 选择「均衡」或「深入」，再开启「战斗树搜索（实验）」。默认关闭，切换后从下一次推理请求生效。快速模式只做一次抽样，仅供查看。F9、高亮和主列表始终使用上游推荐，F10 的局外操作保持原样。
+- **F10 何时改选** 每组假设覆盖所有合法起手，后续用 PUCT 树搜索，模型策略引导探索，在下一回合抽牌后用同一角色模型的 P(Win) 估值回传。至少两组完整比较且估值向量有差异，候选的平均估值最高，并在每组按显示精度都并列或独占第一、严格超过原推荐，才可能改选。没有给攻击、防御、结束回合或任何牌额外加减分。
+- **保留原推荐的情况** 上游 UXGuard 干预、强制选择、危险阶段标记、分支不完整、清场或倒下导致估值时间点不同、样本不足或结论不稳定。F7 显示比较组数与结果。主面板出现「自动候选」时，F10 仍会在点击前复核现场，局面变化后重新决策。
+- **耗时** 推演与 F10 点击延迟并行。树搜索等待从收到原推荐开始，均衡最多 500 ms，深入最多 2 秒。到时没有最终报告就执行原推荐。已开始的模型批次可能稍晚结束，新局面会抢占后续计算。
 - **读数**。主列表百分比表示原模型的动作偏好。推演栏显示本机角色模型对假设局面的通关估值，和联机的团队概览分开。覆盖数为可展示分支数 / 可选动作数。F7 内的「一步」和「下回合」对应不同时间点，请比较同一时间点的数值。清场只表示当前战斗结束。
 - **敌方**。依次显示当前、下一轮、下两轮可见招式的格挡前总伤害和附加意图。多种招式显示可能范围及效果集合，`~` 代表条件或随机，`?` 代表信息不足。后两轮按当前状态分别预测，不保证同时发生。结束掉血取自上游当前回合计算。阶段转换、复活、眩晕阈值、爆炸等按可用的公开标记提示。
 - **战斗**。利用手牌消耗、目标预览、多段攻击、格挡、抽弃牌、部分状态、药水与充能球生成假设。后续动作由同一个模型在副本上选择。联机假定队友不再行动，队友实际行动后重新评估。未知抽牌从可见牌池抽样，敌人只使用上游公开的意图和 FORECAST 候选。推演不读取游戏种子、隐藏牌序或未揭晓的随机结果。
@@ -43,13 +46,17 @@
 - **局外**。选牌与跳过、卡包、已知奖励、商店购买、删牌、升级、休息、公开的确定性预览等按相同地图和库存比较。打铁及商店删牌展示已评估目标的范围。同层估值不包含未结算的额外遗物触发。地图保持资源不变，按原模型下一站逐层展开可见路径，不提前确定问号房间的内容。
 - **覆盖边界**。复杂卡牌脚本、未公开的事件结局、尚未确定数值的敌人行动、特殊阶段及无法可靠模拟的组合可能只显示一步估值、公开提示或原推荐。预算耗尽也会留下未评估的分支。没有进行完整通关率对照实验。启用 `log_decisions` 可在决策日志的 `lookahead` 字段查看已返回的分支。
 
-**Display only.** F11 selects a time budget and F7 shows projected state values. The upstream policy, UXGuard, HUD ranking, highlights and F10 choice stay intact. Analysis is a separate, lower-priority series of requests. One in-flight batch can finish after the deadline. The projections use public observations, conditional enemy forecasts and sampled draws. Allies are held fixed. Unresolved effects can truncate a path. Compare values at the same horizon. The first-place count measures stability across matched scenarios. Its relationship to actual win rates has yet to be tested.
+**Experimental combat search** is off by default. Select Balanced or Deep in F11 and enable Combat search to let F10 use it. F7 shows the result. The HUD ranking, highlights, F9 and non-combat decisions keep the upstream policy. Each sweep covers every legal first action. PUCT uses the same model for continuations and backs up its next-turn P(Win) estimates. An alternative must beat the original and share the lead in every complete comparison, with at least two distinct sets of estimates. Upstream guard decisions take priority. Unknown outcomes, insufficient evidence and missing reports keep the original choice. The client checks the live state before acting. Public forecasts and sampled draws are conditional on allies holding. These comparisons do not establish a higher win rate.
+
+### 离线复核
+
+在源码目录运行 `python scripts/compare_combat_search.py --checkpoint <本机角色权重.pt> --mode balanced --details <该角色的帧目录>`。可传入多个目录，帧由 `dump_frames` 生成。工具只比较有多个动作的公开战斗帧，逐帧检查上游动作、概率与估值是否保持一致，并统计搜索候选变化、保留原因与耗时。每帧独立评估，缺少实战历史，同一决策可能包含多次刷新。实际操作请对照 `log_decisions` 的 `chosen`、`top3`、`lookahead.search` 和 `advisor.log` 的 `combat search applied`。
 
 ## Co-op Advisor / 联机顾问
 
-The co-op build **v1.9.0-coop.4** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
+The co-op build **v1.9.0-coop.5** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
 
-联机版 **v1.9.0-coop.4** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
+联机版 **v1.9.0-coop.5** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
 
 - **Team win** averages one estimate per supported seat on a shared view of the map, decks, relics, HP, potions and gold. Each role uses its matching checkpoint. Current hands, private choices and tactical combat state are excluded. This is a run-level estimate with no co-op calibration. The local character model still chooses actions.
 - **团队胜率**按席位等权平均。每个席位由对应角色的模型根据公开地图、牌组、遗物、血量、药水和金币估算。重复角色也分席位计算。这里估的是整局通关前景，不计手牌、私人选项和本回合攻防，尚未用联机样本校准。出牌仍由本机角色模型负责。
@@ -57,8 +64,8 @@ The co-op build **v1.9.0-coop.4** targets Slay the Spire 2 **v0.115.0**. The hos
 - 将鼠标悬停在 HUD、折叠条或顶栏的胜率上，可查看已评估的席位数。建议各端放入相同的全队角色权重和对应模式的模型。权重不全时只平均可评估的席位，全部缺失或服务端版本过旧时显示**本机估算**。各端异步刷新，刚出牌、领奖或切换房间时可能短暂不同。
 - Click the estimate to display a seat's **resource impact** in percentage points (pp). It compares the current estimate to replacing the seat's HP, potions and gold score with the other players' mean.
 - 点击可切换到**资源影响**。固定模型基准，用其余队友的平均资源分替代该席位的分数，再比较团队估值。例如当前估值 62%，替代后 60%，显示 `+2.0 pp`（高 2 个百分点）。资源分只看血量比例、药水数量和金币，不衡量输出、支援或操作水平。
-- The HUD, highlights and F10 use upstream actions, including upstream UXGuard. This branch removes local combat overrides and vote-based map reranking. Old guard settings are ignored.
-- 战斗和地图均保留上游推荐、概率及上游 UXGuard。旧版联机战斗修正设置已失效。F10 点击前仍会复核局面。
+- The HUD and highlights use upstream actions, including UXGuard. F10 follows them by default. Only the optional combat search can propose a different action. Legacy combat heuristics and vote-based map reranking are disabled.
+- 战斗和地图均保留上游推荐、概率及上游 UXGuard。仅开启实验搜索时 F10 战斗才可能改选。旧版联机战斗修正设置已失效。
 
 - The co-op map follows the upstream pick and extends it with projected choices as time permits. Use **Co-op Route** in F11 settings to toggle the route. F6 controls action highlights.
 - 联机地图从原推荐出发，随预算逐层延伸预览线，最长可到当前幕 Boss。F11 设置里的「联机路线」单独控制路线显示，F6 控制动作高亮。
@@ -237,7 +244,8 @@ Most timing & behavior settings can be adjusted live in-game via **`F11`** (or t
 | `custom_speed_presets` | `[]` | User-saved named timing templates (all 12 delay/scan values; managed in `F11` Settings) |
 | `hud_scale` / `hud_x` / `hud_y` / `start_visible` / `start_detailed` / `hud_collapsed` | `1.0` / `-1` / `132` / `true` / `false` / `false` | HUD scale (`0.65–1.80`), position, and initial / collapsed mini-pill state |
 | `highlight_key` / `detail_key` / `toggle_key` / `assist_key` / `autoplay_key` / `settings_key` | `F6` / `F7` / `F8` / `F9` / `F10` / `F11` | Hotkeys (Godot `Key` names) |
-| `lookahead` | `"balanced"` | Optional display-only analysis. Choose `off`, `fast`, `balanced` or `deep`. |
+| `lookahead` | `"balanced"` | Choose `off`, `fast`, `balanced` or `deep`. |
+| `combat_search` | `false` | Experimental F10 combat search with `balanced` or `deep`. |
 | `show_coop_map_route` | `true` | Show the projected co-op map route. Toggle it under **Co-op Route** in F11 settings. |
 | `highlight_enabled` / `highlight_top_k` | `true` / `3` | On-screen UI highlight toggle & count |
 | `assist_click_enabled` | `false` | Opt-in gate for `F9` single-step assist click |

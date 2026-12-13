@@ -110,6 +110,31 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(job.results[1]["outcome"], "clear")
         self.assertEqual(result["backups"], 0)
 
+    def test_search_session_isolated_and_cancelled_by_fresh_observation(self):
+        from copy import deepcopy
+        from test_server import _build_tiny_engine
+
+        t = self.fixture
+        engine = _build_tiny_engine(vocab=t.vocab, catalog=t.catalog, forecast=True, calc=True)
+        frame = t.frame()
+        req = dict(op="infer", id=9, game="test", combat_search=True, lookahead="deep")
+        reply = engine.handle_request(req, frame.payload)
+        original = deepcopy(reply)
+        state = engine.games["test"]
+        history = state.history.data.copy()
+        pending = state.pending_recommended
+        poll = dict(op="lookahead", id=9)
+        result = engine.handle_request(poll, b"")
+        self.assertTrue(result["more"])
+        self.assertGreater(result["search"]["nodes"], 0)
+        self.assertNotIn("choice", result["search"])
+        self.assertEqual(reply, original)
+        self.assertEqual(state.pending_recommended, pending)
+        np.testing.assert_array_equal(history, state.history.data)
+        engine.handle_request(dict(req, id=10, peek=True, combat_search=False), frame.payload)
+        self.assertFalse(engine.handle_request(poll, b"")["ok"])
+        self.assertNotIn("search", engine.handle_request(dict(poll, id=10), b""))
+
     def test_timeout_and_single_sweep(self):
         job = self.job()
         job.deadline = 0
