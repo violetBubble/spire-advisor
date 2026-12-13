@@ -4,16 +4,16 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
-from test_server import _build_tiny_engine, _pack_obs_frame
+from test_server import _pack_obs_frame
 from spire import schema as S
 from spire.proto import parse_frame
+from spire.battle import Battle, Unsupported, outlook
 from spire.vocab import Catalog, Vocab
 
 
@@ -76,3 +76,29 @@ class TestCoopCombat(unittest.TestCase):
 
     def test_coop_frame_keeps_legal_choices(self):
         self.assertEqual(self.frame().n_actions, 3)
+
+    def test_project_both_actions_independently(self):
+        f = self.frame()
+        payload = bytes(f.payload)
+        strike = Battle(f, self.vocab, self.catalog, 42).project(1)
+        block = Battle(f, self.vocab, self.catalog, 42).project(2)
+        self.assertEqual(strike.table(S.Table.CREATURES)[2, S.CreatureCol.HP], 51)
+        self.assertEqual(block.table(S.Table.SEATS)[1, S.SeatCol.BLOCK], 5)
+        self.assertEqual(block.table(S.Table.CREATURES)[2, S.CreatureCol.HP], 60)
+        self.assertEqual(strike.table(S.Table.SEATS)[1, S.SeatCol.ENERGY], 0)
+        self.assertEqual(strike.n_actions, 1)
+        for x in (strike, block):
+            parse_frame(x.payload, verify_hashes=True)
+        self.assertEqual(payload, bytes(f.payload))
+
+    def test_missing_intent_is_not_zero_damage(self):
+        f = self.frame()
+        self.assertEqual(outlook(f, self.vocab), [None, None, None])
+        with self.assertRaises(Unsupported):
+            Battle(f, self.vocab, self.catalog, 42).project(0)
+
+    def test_phase_has_no_synthetic_win(self):
+        self.creatures[2, S.CreatureCol.HP] = 9
+        self.extra[S.FOE_CALC6_TABLE] = np.array([[2] + [0] * 12 + [int(S.FoeCalc6Flag.WOULD_REVIVE_OR_PHASE)]], dtype=np.int32)
+        with self.assertRaises(Unsupported):
+            Battle(self.frame(), self.vocab, self.catalog, 42).project(1)
