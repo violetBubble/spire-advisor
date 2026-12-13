@@ -36,15 +36,13 @@ The co-op build **v1.9.0-coop.3** targets Slay the Spire 2 **v0.115.0**. The hos
 - 将鼠标悬停在 HUD、折叠条或顶栏的胜率上，可查看已评估的席位数。建议各端放入相同的全队角色权重和对应模式的模型。权重不全时只平均可评估的席位，全部缺失或服务端版本过旧时显示**本机估算**。各端异步刷新，刚出牌、领奖或切换房间时可能短暂不同。
 - Click the estimate to display a seat's **resource impact** in percentage points (pp). It compares the current estimate to replacing the seat's HP, potions and gold score with the other players' mean.
 - 点击可切换到**资源影响**。固定模型基准，用其余队友的平均资源分替代该席位的分数，再比较团队估值。例如当前估值 62%，替代后 60%，显示 `+2.0 pp`（高 2 个百分点）。资源分只看血量比例、药水数量和金币，不衡量输出、支援或操作水平。
-- **Co-op Combat Guard** is on by default in F11. When the model would pass or play a basic block card, the guard checks direct damage, finishing blows and preventable HP loss. Against bosses or enemies with Ritual or Territorial, a healthy player may trade up to **2 projected HP** to land a first attack. The HUD explains the change. Highlights and F10 follow the revised order while the displayed probabilities stay unchanged. F10 also rechecks the board before clicking.
-- F11 的**联机战斗修正**默认开启。模型想结束回合或打普通防御牌时，顾问会检查能否直接斩杀、减少掉血或在防御充足时补伤害。面对 Boss 或有仪式、领地效果的敌人，若本回合尚未攻击、血量至少 20 且不低于一半、预计只掉 1–2 点血，可能优先用剩余费用打出至少 6 点有效伤害。HUD 会标注原因，高亮和 F10 同步采用修正顺序，显示的概率保留原值。F10 点击前还会复核战况。
-- The guard covers selected simple cards and skips uncertain previews and known risks such as Thorns. It can leave energy unspent. A server started with `--no-ux-guard` disables these suggestions. Each seat plans independently. The [SpireNet v2.2 results](https://github.com/YuuLuo/spirenet/releases/tag/v2.2) cover solo play.
-- 修正只覆盖部分简单牌，遇到伤害预览不明、荆棘等风险时会跳过，允许留费。服务端使用 `--no-ux-guard` 时不会提供这项修正。各端仍独立决策，[SpireNet v2.2 公布的成绩](https://github.com/YuuLuo/spirenet/releases/tag/v2.2)来自单人测试。要复盘具体局面，可临时打开下文的 `log_decisions` 和 `dump_frames`。
+- The HUD, highlights and F10 use upstream actions, including upstream UXGuard. This branch removes local combat overrides and vote-based map reranking. Old guard settings are ignored.
+- 战斗和地图均保留上游推荐、概率及上游 UXGuard。旧版联机战斗修正设置已失效。F10 点击前仍会复核局面。
 
 - The co-op map shows a scrollable route to the act boss by default. Use **Co-op Route** in F11 settings to toggle the route. F6 controls action highlights.
 - 联机地图默认绘制到当前幕 Boss 的路线，预览时也可随地图滚动查看。F11 设置里的「联机路线」单独控制路线显示，F6 控制动作高亮。
-- The next room combines the model's recommendation with the available paths, the party's HP, potions and gold, and teammates' current votes. F10 follows the displayed route recommendation when voting.
-- 下一站会结合模型建议、可走路线、全队的血量、药水和金币以及队友当前投票。F10 投票时采用界面显示的路线建议。
+- The route beyond the next room is a visual preview only. F10 votes for the upstream recommendation.
+- 后续路线只作地图预览，F10 按上游推荐投票。
 - Each game client selects its model independently, including when two clients share one inference server.
 - 每个客户端独立选模，本地双开时可共用一个推理服务。
 - Recommendations for targeted potions and co-op cards identify teammates by name and seat.
@@ -219,7 +217,6 @@ Most timing & behavior settings can be adjusted live in-game via **`F11`** (or t
 | `hud_scale` / `hud_x` / `hud_y` / `start_visible` / `start_detailed` / `hud_collapsed` | `1.0` / `-1` / `132` / `true` / `false` / `false` | HUD scale (`0.65–1.80`), position, and initial / collapsed mini-pill state |
 | `highlight_key` / `detail_key` / `toggle_key` / `assist_key` / `autoplay_key` / `settings_key` | `F6` / `F7` / `F8` / `F9` / `F10` / `F11` | Hotkeys (Godot `Key` names) |
 | `show_coop_map_route` | `true` | Show the full co-op map route. Toggle it under **Co-op Route** in F11 settings. |
-| `coop_combat_guard` | `true` | Allow **Co-op Combat Guard** in F11 to revise passes and simple block plays in co-op combat. |
 | `highlight_enabled` / `highlight_top_k` | `true` / `3` | On-screen UI highlight toggle & count |
 | `assist_click_enabled` | `false` | Opt-in gate for `F9` single-step assist click |
 | `autoplay_enabled` | `false` | Start with auto-play enabled (`F10` toggles live) |

@@ -204,7 +204,6 @@ public sealed class AdvisorLoop : IDisposable
         _settings.Changed = () =>
         {
             _autoPlay.ApplyConfig(_cfg);
-            RankCoopCombat(_reply);
             _marks.Enabled = _cfg.HighlightEnabled;
             _topBarWinRate.Enabled = _cfg.ShowTopbarWinrate;
             SyncTopBarWinRate();
@@ -1497,7 +1496,6 @@ public sealed class AdvisorLoop : IDisposable
             ["kind"] = _askedKind.ToString(),
             ["pwin"] = reply?["pwin"]?.DeepClone(),
             ["ux_guard_event"] = reply?["ux_guard_event"]?.DeepClone(),
-            ["coop_combat"] = reply?["coop_combat"]?.DeepClone(),
             ["top3"] = top,
             ["chosen"] = action,
             ["chosen_label"] = action >= 0 && action < _askedLabels.Count ? _askedLabels[action] : null,
@@ -1589,8 +1587,6 @@ public sealed class AdvisorLoop : IDisposable
         _lastMismatchRf = 0;
         _serverError = "";
         _shownSerial = serial;
-        RankCoopCombat(reply);
-        RankCoopTravel(reply);
         _reply = reply;
         if (Num(reply["pwin"]) is double pwin && double.IsFinite(pwin))
         {
@@ -1605,96 +1601,6 @@ public sealed class AdvisorLoop : IDisposable
         }
         ConnectionStatus(null);
         Render();
-    }
-
-    private void RankCoopCombat(JsonObject? reply)
-    {
-        if (LastScan?.IsMultiplayer != true || _shownState != ScanState.Ask || _shownKind != DecisionKind.Combat
-            || reply?["coop_combat"] is not JsonObject choice || reply["actions"] is not JsonArray actions
-            || actions.Count < 2 || choice["row"] is not JsonValue id || !id.TryGetValue(out int row)
-            || row < 0 || row >= _shownActions.Count || _shownActions[row].Verb != Verb.PlayCard)
-        {
-            return;
-        }
-
-        // Move the row in the one list used by the HUD, highlights and F10. Keep its
-        // original probability and position so F11 can restore the exact model order.
-        int original = choice["original_index"]?.GetValue<int>() ?? -1;
-        if (_cfg.CoopCombatGuard && original < 0)
-        {
-            for (int i = 1; i < actions.Count; i++)
-            {
-                if (actions[i] is JsonObject candidate && candidate["row"]?.GetValue<int>() == row
-                    && candidate["banned"]?.GetValue<bool>() == false)
-                {
-                    actions.RemoveAt(i);
-                    actions.Insert(0, candidate);
-                    choice["original_index"] = i;
-                    break;
-                }
-            }
-        }
-        else if (!_cfg.CoopCombatGuard && original > 0 && original < actions.Count && actions[0]?["row"]?.GetValue<int>() == row)
-        {
-            JsonNode? candidate = actions[0];
-            actions.RemoveAt(0);
-            actions.Insert(original, candidate);
-            choice.Remove("original_index");
-        }
-    }
-
-    private void RankCoopTravel(JsonObject reply)
-    {
-        if (AskDecision is not { Kind: DecisionKind.Map, Context: MapContext map, Episode: { IsMultiplayer: true } episode }
-            || reply["actions"] is not JsonArray actions)
-        {
-            return;
-        }
-
-        RunState run = episode.Run;
-        var route = new MapRoute(run, MapRoute.PartyStatus.Read(run));
-        var travel = new List<(int Slot, JsonObject Action, double RouteScore, double ModelLogit)>();
-        for (int i = 0; i < actions.Count; i++)
-        {
-            if (actions[i] is not JsonObject action || action["banned"]?.GetValue<bool>() == true
-                || action["row"] is not JsonValue value || !value.TryGetValue(out int row)
-                || row < 0 || row >= _shownActions.Count || _shownActions[row].Verb != Verb.Travel)
-            {
-                continue;
-            }
-            var point = _shownActions[row].Source.MapPoint;
-            double score = route.Score(point);
-            if (!double.IsFinite(score))
-            {
-                continue;
-            }
-            // Agreement tips similarly rated paths without removing the party's health and supply costs.
-            int votes = 0;
-            for (int seat = 0; seat < map.SeatVotes.Count; seat++)
-            {
-                if (seat != episode.LocalSeat && map.SeatVotes[seat]?.coord == point.coord)
-                {
-                    votes++;
-                }
-            }
-            score += 0.4 * votes / Math.Max(1, run.Players.Count - 1);
-            travel.Add((i, action, score, Num(action["delta_logit"]) ?? 0));
-        }
-        if (travel.Count < 2)
-        {
-            return;
-        }
-
-        double bestLogit = travel.Max(choice => choice.ModelLogit);
-        // Change the order of travel actions and keep the model probabilities and other action slots.
-        JsonNode[] ranked = travel
-            .OrderByDescending(choice => choice.RouteScore + 0.75 * Math.Max(-3, choice.ModelLogit - bestLogit))
-            .Select(choice => choice.Action.DeepClone())
-            .ToArray();
-        for (int i = 0; i < travel.Count; i++)
-        {
-            actions[travel[i].Slot] = ranked[i];
-        }
     }
 
     private void ConnectionStatus(string? busy)
@@ -1902,17 +1808,6 @@ public sealed class AdvisorLoop : IDisposable
             _ => "",
         };
         bool multiplayer = LastScan?.IsMultiplayer == true;
-        if (multiplayer && reply?["coop_combat"] is JsonObject choice && choice["original_index"] != null)
-        {
-            uxNote += choice["reason"]?.GetValue<string>() switch
-            {
-                "finish" => Labels.Chinese ? " · 斩杀优先" : " · Finish enemy",
-                "prevent_loss" => Labels.Chinese ? " · 补防减伤" : " · Reduce HP loss",
-                "covered" => Labels.Chinese ? " · 防御已足，转攻" : " · Already covered",
-                "pressure" => Labels.Chinese ? " · 抢攻（预计损血 ≤2）" : " · Pressure (est. loss ≤2 HP)",
-                _ => Labels.Chinese ? " · 回合结束前补伤害" : " · Attack before ending",
-            };
-        }
         _hud.SetContext((multiplayer ? MultiplayerLabel + " · " : "") + (_shownState == ScanState.Auto
             ? kind + (multiplayer
                 ? (Labels.Chinese ? " · 建议推进" : " · continue suggested")
