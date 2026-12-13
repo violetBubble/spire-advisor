@@ -63,6 +63,8 @@ internal static class LookaheadText
             string value;
             if (item["outcome"] is JsonValue outcome)
                 value = outcome.GetValue<string>() == "clear" ? (zh ? "清场" : "Clear") : (zh ? "倒下风险" : "Down risk");
+            else if (item["minimum"] is JsonValue low && item["maximum"] is JsonValue high)
+                value = Percent(low) + "–" + Percent(high) + (zh ? $"（{item["count"]} 种）" : $" ({item["count"]} options)");
             else if (item["value"] is JsonValue estimate)
             {
                 value = combat ? ((bool)item["next_turn"]! ? (zh ? "下回合 " : "Next ") : (zh ? "一步 " : "One step ")) : "";

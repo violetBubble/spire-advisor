@@ -29,6 +29,7 @@ class Path:
     row: int
     history: Any = None
     sample: Any = None
+    deck_index: int | None = None
 
 
 class Lookahead:
@@ -66,7 +67,31 @@ class Lookahead:
         self.leaves = {}
         self.finished = False
         self.last_batch = 0.0
+        self.ranges = {}
         self.reset()
+        self.queue = []
+        if not self.combat:
+            self.roots = self.legal
+            board = Macro(source, model.vocab)
+            nested = []
+            for i in self.legal:
+                try:
+                    menu = board.deck_menu(i)
+                except (Unsupported, IndexError, ValueError):
+                    continue
+                if menu:
+                    nested.extend(Path(i, source, i, self.history, self.sample, j)
+                                  for j, r in enumerate(board.cards)
+                                  if r[S.CardCol.ZONE] == S.Zone.DECK and r[S.CardCol.SEAT] == board.seat)
+                else:
+                    self.queue.append(Path(i, source, i, self.history, self.sample))
+            self.queue.extend(nested)
+            self.next_menu_batch()
+
+    def next_menu_batch(self):
+        self.frontier = self.queue[:MAX_BATCH]
+        del self.queue[:MAX_BATCH]
+        self.depth = 0
 
     def reset(self):
         self.frontier = [Path(i, self.source, i, self.history, self.sample) for i in self.roots]
@@ -78,7 +103,7 @@ class Lookahead:
 
     def transition(self, path):
         if not self.combat:
-            return Macro(path.frame, self.model.vocab).project(path.row), True, None
+            return Macro(path.frame, self.model.vocab).project(path.row, path.deck_index, self.model.catalog), True, None
         board = Battle(path.frame, self.model.vocab, self.model.catalog, self.trial * 1009 + self.depth)
         # Use identical sampled enemy plans and next-turn shuffle across
         # different-length candidate lines. Never use a save or game seed.
@@ -125,6 +150,12 @@ class Lookahead:
             value = float(values[j])
             if not np.isfinite(value):
                 continue
+            if p.deck_index is not None:
+                samples_for_option = self.ranges.setdefault(p.root, [])
+                samples_for_option.append(value)
+                self.results[p.root] = dict(row=p.root, minimum=min(samples_for_option),
+                                            maximum=max(samples_for_option), count=len(samples_for_option))
+                continue
             if self.depth == 1 and not self.trial:
                 self.results[p.root] = dict(row=p.root, value=value, next_turn=self.combat and settled)
             if settled:
@@ -145,6 +176,8 @@ class Lookahead:
             eligible = [r for r in self.roots if r in common]
             if len(eligible) >= 2 and len(self.paired) > 1:
                 mat = np.array([[s[r] for r in eligible] for s in self.paired])
+                # Match HUD precision. Float jitter and duplicate cards are ties.
+                mat = np.round(mat, decimals=3)
                 if len(np.unique(mat, axis=0)) > 1:
                     wins = mat == mat.max(axis=1, keepdims=True)
                     wins[wins.sum(axis=1) != 1] = False
@@ -165,11 +198,8 @@ class Lookahead:
         else:
             self.finished = True
         if not self.combat:
-            if len(self.legal) > MAX_BATCH and self.roots[-1:] != self.legal[-1:]:
-                n = len(self.roots)
-                self.roots = self.legal[:n + MAX_BATCH]
-                self.frontier = [Path(i, self.source, i, self.history, self.sample) for i in self.roots[n:]]
-                self.depth = 0
+            if self.queue:
+                self.next_menu_batch()
             else:
                 self.finished = True
         elif not self.frontier or self.depth >= self.depth_limit:

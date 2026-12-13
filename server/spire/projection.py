@@ -193,6 +193,58 @@ class Macro(Board):
                 return
         raise Unsupported()
 
+    def deck_menu(self, row):
+        """Expand an option only when the OBS identifies its next public choice."""
+        a = at(self.actions, row)
+        if a[A.VERB] != Verb.CHOOSE_OPTION or a[A.SRC_TABLE] != T.OPTIONS:
+            return None
+        opt = at(self.tables[T.OPTIONS], a[A.SRC_ROW])
+        cat = {OptionKind.REST_OPTION: "rest_option", OptionKind.SHOP_ENTRY: "shop_section",
+               OptionKind.REWARD_ITEM: "enum:RewardType"}.get(opt[O.KIND])
+        if cat is None:
+            return None
+        key = name(self.v, cat, opt[O.KEY_ID])
+        if key in ("SMITH", "UpgradeCard"):
+            return "upgrade"
+        if key in ("CARD_REMOVAL", "RemoveCard"):
+            return "remove"
+        return None
+
+    def edit_deck(self, idx, operation, catalog):
+        card = at(self.cards, idx)
+        require(card[C.ZONE] == Zone.DECK and card[C.SEAT] == self.seat and catalog is not None)
+        level = int(card[C.UPGRADE_LEVEL])
+        cid = int(card[C.CARD_ID])
+        old = catalog.entry("card", cid, level)
+        require(old and card[C.COUNT] > 0)
+        if operation == "remove":
+            require("Eternal" not in old["keywords"] and old["type"] != "Quest")
+            card[C.COUNT] -= 1
+            self.me[P.DECK_COUNT] -= 1
+            if self.src.kind == Kind.SHOP:
+                for row in self.ext(S.PUB_RUN_TABLE):
+                    row[S.PubRunCol.REMOVALS_USED] += 1
+            return
+        require(operation == "upgrade" and level < old["max_upgrade_level"]
+                and not card[C.ENCHANT_ID] and not card[C.AFFLICTION_ID])
+        meta = catalog.entry("card", cid, level + 1)
+        require(meta and meta["level"] == level + 1 and card[C.ENERGY_COST] == old["energy_cost"])
+        new = self.copy(card)
+        new[C.UPGRADE_LEVEL] += 1
+        new[C.ENERGY_COST], new[C.STAR_COST] = meta["energy_cost"], meta["star_cost"]
+        new[C.KEYWORD_BITS] = sum(1 << i for i, key in enumerate(
+            ("Exhaust", "Ethereal", "Innate", "Unplayable", "Retain", "Sly", "Eternal")) if key in meta["keywords"])
+        vals = []
+        for key, var in meta["vars"].items():
+            if var["printed"]:
+                var_id = self.v.id("var_name", key)
+                require(var_id > 1)
+                base = int(var["base"])
+                vals.append(np.array([T.CARDS, 0, -1, var_id, base, base, base, 0], dtype='<i4'))
+        self.vars[id(new)] = sorted(vals, key=lambda x: x[V.VAR_ID])
+        card[C.COUNT] -= 1
+        self.merge(new, Zone.DECK)
+
     def option(self, opt):
         require(not opt[O.FLAGS] & (S.OptionFlag.LOCKED | S.OptionFlag.LETHAL))
         if opt[O.FLAGS] & S.OptionFlag.IS_PROCEED:
@@ -247,7 +299,7 @@ class Macro(Board):
         self.g[G.ROOM_TYPE] = 0
         self.clear(S.ROUTE_TABLE, S.PUB_MAP_NODE_ODDS_TABLE)
 
-    def project(self, row):
+    def project(self, row, deck_index=None, catalog=None):
         require(not self.g[G.IN_COMBAT])
         a = at(self.actions, row)
         verb, seat, table, src = map(int, a[:4])
@@ -257,7 +309,15 @@ class Macro(Board):
         elif verb == Verb.SELECT_CARD and self.src.kind == Kind.CARD_SELECT and table == T.CARDS:
             self.choose(at(self.cards, src))
         elif verb == Verb.CHOOSE_OPTION and table == T.OPTIONS:
-            self.option(at(self.tables[T.OPTIONS], src))
+            opt = at(self.tables[T.OPTIONS], src)
+            if deck_index is not None:
+                require(not opt[O.FLAGS] & (S.OptionFlag.LOCKED | S.OptionFlag.LETHAL))
+                if self.src.kind == Kind.SHOP:
+                    require(0 <= opt[O.PRICE] <= self.me[P.GOLD])
+                    self.me[P.GOLD] -= opt[O.PRICE]
+                self.edit_deck(deck_index, self.deck_menu(row), catalog)
+            else:
+                self.option(opt)
         elif verb == Verb.TRAVEL and table == T.MAP_NODES:
             self.travel(src)
         elif verb == Verb.DISCARD_POTION and table == T.POTIONS:
