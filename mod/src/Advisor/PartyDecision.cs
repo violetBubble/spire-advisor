@@ -35,7 +35,8 @@ internal static class PartyDecision
     // or opening a Smith selection does not settle a player's choice.
     public static int RestReady(Decision d)
     {
-        if (d.Kind != DecisionKind.Rest || d.Episode is not { IsMultiplayer: true } run) return 0;
+        if (d.Kind != DecisionKind.Rest || d.Episode is not { IsMultiplayer: true } run
+            || !d.Actions.Exists(a => a.Source.Object is MendRestSiteOption)) return 0;
         var entry = run.Run.CurrentMapPointHistoryEntry;
         int mask = 0;
         for (int i = 0; i < run.Run.Players.Count; i++)

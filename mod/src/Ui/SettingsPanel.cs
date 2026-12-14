@@ -350,6 +350,11 @@ public sealed class SettingsPanel : IDisposable
             v => { _cfg.ShowCoopMapRoute = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
+        AddTogglePill(toggleFlow, zh ? "队友疗愈" : "Mend Teammates",
+            () => _cfg.CoopMend,
+            v => { _cfg.CoopMend = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
         AddTogglePill(toggleFlow, zh ? $"单步辅助 ({cfg.AssistKey})" : $"Assist ({cfg.AssistKey})",
             () => _cfg.AssistClickEnabled,
             v => { _cfg.AssistClickEnabled = v; NotifyChanged(immediateSave: true); },

@@ -90,6 +90,7 @@ public sealed class Scanner
     private CardSelectBuilder? _selection;
 
     public RunContext? Context { get; private set; }
+    internal bool AllowCoopMend { get; set; }
 
     public readonly EpisodeCounters Counters = new EpisodeCounters();
 
@@ -509,7 +510,7 @@ public sealed class Scanner
                 r.Note = "rest";
                 return false;
             }
-            if (!RoomDecisions.Rest(run, me, seat, _rest, _d))
+            if (!RoomDecisions.Rest(run, me, seat, _rest, _d, AllowCoopMend))
             {
                 r.Note = "rest";
                 return false;

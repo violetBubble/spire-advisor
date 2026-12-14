@@ -137,7 +137,7 @@ public sealed class AdvisorLoop : IDisposable
         _frames = frames;
         _root = root;
         _server = server;
-        _scanner = new Scanner(frames);
+        _scanner = new Scanner(frames) { AllowCoopMend = cfg.CoopMend };
         _autoPlay = new AutoPlay(cfg);
         RefreshBackgroundGuard();
         _client = new AdvisorClient(cfg.ServerHost, server != null && cfg.AutoManageServer ? server.EffectivePort : cfg.ServerPort);
@@ -208,6 +208,15 @@ public sealed class AdvisorLoop : IDisposable
         _settings.Changed = () =>
         {
             _autoPlay.ApplyConfig(_cfg);
+            if (_scanner.AllowCoopMend != _cfg.CoopMend)
+            {
+                _scanner.AllowCoopMend = _cfg.CoopMend;
+                if (_shownKind == DecisionKind.Rest)
+                {
+                    _autoPlay.ResetPending();
+                    RequestImmediateScan();
+                }
+            }
             if (_analysisMode != _cfg.Lookahead || _searchEnabled != _cfg.CombatSearch)
             {
                 _client.CancelAnalysis();
@@ -1337,7 +1346,7 @@ public sealed class AdvisorLoop : IDisposable
         }
         if (r.IsMultiplayer && ((d.Kind is DecisionKind.Map or DecisionKind.Treasure
                 && _client.Hello?["party_decisions"]?.GetValue<int>() == 1)
-            || (d.Kind == DecisionKind.Rest && _client.Hello?["rest_review"]?.GetValue<int>() == 1)))
+            || (_cfg.CoopMend && d.Kind == DecisionKind.Rest && _client.Hello?["rest_review"]?.GetValue<int>() == 1)))
         {
             try { PartyDecision.Attach(req, _frames, d); }
             catch (Exception error) { Log.Warn($"party decision unavailable: {error.Message}"); }

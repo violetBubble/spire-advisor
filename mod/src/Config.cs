@@ -79,6 +79,7 @@ public sealed class Config
     [JsonPropertyName("highlight_enabled")] public bool HighlightEnabled { get; set; } = true;
     [JsonPropertyName("lookahead")] public string Lookahead { get; set; } = "balanced";
     [JsonPropertyName("combat_search")] public bool CombatSearch { get; set; }
+    [JsonPropertyName("coop_mend")] public bool CoopMend { get; set; } = false;
     [JsonPropertyName("show_coop_map_route")] public bool ShowCoopMapRoute { get; set; } = true;
     [JsonPropertyName("highlight_top_k")] public int HighlightTopK { get; set; } = 3;
     [JsonPropertyName("assist_click_enabled")] public bool AssistClickEnabled { get; set; } = false;
@@ -285,6 +286,7 @@ public sealed class Config
         HighlightEnabled = d.HighlightEnabled;
         Lookahead = d.Lookahead;
         CombatSearch = d.CombatSearch;
+        CoopMend = d.CoopMend;
         ShowCoopMapRoute = d.ShowCoopMapRoute;
         HighlightTopK = d.HighlightTopK;
         AssistClickEnabled = d.AssistClickEnabled;

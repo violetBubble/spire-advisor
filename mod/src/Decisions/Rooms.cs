@@ -443,10 +443,10 @@ public static class RoomDecisions
     }
 
     /// <summary>
-    /// MEND uses one action per teammate and the target seat in Aux. Successes = the successful choices of this
+    /// Optional MEND uses one action per teammate and the target seat in Aux. Successes = the successful choices of this
     /// visit, which RestSiteSynchronizer.ChooseOption records in the run history entry of this map point (:192).
     /// </summary>
-    public static bool Rest(RunState run, Player player, int seat, RestContext context, Decision d)
+    public static bool Rest(RunState run, Player player, int seat, RestContext context, Decision d, bool allowMend)
     {
         IReadOnlyList<RestSiteOption> options = RunManager.Instance.RestSiteSynchronizer.GetOptionsForPlayer(player);
         int successes = run.CurrentMapPointHistoryEntry?.GetEntry(player.NetId).RestSiteChoices.Count ?? 0;
@@ -459,6 +459,8 @@ public static class RoomDecisions
             var source = GameRef.OfRestOption(options[i], i);
             if (options[i] is MendRestSiteOption)
             {
+                // Keep the game's option indices intact. Only the advisor's candidate rows are filtered.
+                if (!allowMend) continue;
                 for (int target = 0; target < run.Players.Count; target++)
                 {
                     Player ally = run.Players[target];
