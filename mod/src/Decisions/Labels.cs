@@ -195,7 +195,7 @@ public static class Labels
                 return T("选项 ", "Option ") + (a.Source.Index + 1) + ": " + (title.Length > 0 ? title : o.TextKey);
             }
             case RefKind.TreasureRelic:
-                return T("拿取 ", "Take ") + Text(a.Source.Relic.Title);
+                return T("拿取 ", "Take ") + TreasureName(a.Source);
             case RefKind.Bundle:
             {
                 IReadOnlyList<CardModel> cards = (IReadOnlyList<CardModel>)a.Source.Object!;
@@ -341,6 +341,12 @@ public static class Labels
             _ => e.GetType().Name,
         };
         return what + " (" + e.Cost + T("金", "g") + ")";
+    }
+
+    internal static string TreasureName(GameRef source)
+    {
+        string name = Text(source.Relic.Title);
+        return name.Length > 0 ? name : "#" + (source.Index + 1);
     }
 
     private static string Text(LocString? s)

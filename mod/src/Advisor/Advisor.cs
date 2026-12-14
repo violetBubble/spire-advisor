@@ -181,7 +181,7 @@ public sealed class AdvisorLoop : IDisposable
         _hud = new Hud(_root, _cfg.HudScale, hudPos, hudVisible, hudDetailed, hudCollapsed);
         _hud.SelectWinRate = SelectWinRate;
         _hud.SetKeysHint(_cfg.DetailKey, _cfg.ToggleKey, _cfg.SettingsKey);
-        _marks = new Highlighter(_root, _cfg.HudScale) { Enabled = _cfg.HighlightEnabled };
+        _marks = new Highlighter(_root, _cfg.HudScale, _autoplayKey.ToString()) { Enabled = _cfg.HighlightEnabled };
         _settings = new SettingsPanel(
             _root,
             _cfg,
@@ -1877,6 +1877,36 @@ public sealed class AdvisorLoop : IDisposable
         }
     }
 
+    // Show only plans that the current decision can actually use. Chest rows
+    // reference the local action table, not vote indices or probability ranks.
+    private (string Personal, string Auto, int RelicRow) PickLabels(JsonObject reply, int original, int planned)
+    {
+        if (_shownState != ScanState.Ask || _shownSerial != _serial || original < 0 || original >= _shownActions.Count)
+            return ("", "", -1);
+
+        bool zh = Labels.Chinese;
+        if (_shownKind == DecisionKind.Treasure && LastScan?.IsMultiplayer == true
+            && _shownActions[original].Source.Kind == RefKind.TreasureRelic
+            && reply["party"]?["assignments"] is JsonArray && (int?)reply["party"]?["row"] == planned
+            && planned >= 0 && planned < _shownActions.Count && _shownActions[planned].Source.Kind == RefKind.TreasureRelic)
+        {
+            string favorite = Labels.TreasureName(_shownActions[original].Source);
+            if (planned == original)
+                return (zh ? $"个人首选 · {_autoplayKey} 分配　{favorite}" : $"Personal + {_autoplayKey} pick   {favorite}", "", planned);
+
+            string assigned = Labels.TreasureName(_shownActions[planned].Source);
+            return (zh ? $"个人首选　{favorite}" : $"Personal   {favorite}",
+                    zh ? $"{_autoplayKey} 分配　{assigned}" : $"{_autoplayKey} allocation   {assigned}", planned);
+        }
+        if (_shownKind == DecisionKind.Combat && _analysis?["search"] != null
+            && ResolveCombatSearch(original, out int searched) && searched != original)
+        {
+            return ((zh ? "模型首选　" : "Model   ") + _shownLabels[original],
+                    _autoplayKey + (zh ? " 树搜索　" : " search   ") + _shownLabels[searched], -1);
+        }
+        return ("", "", -1);
+    }
+
     private void Render()
     {
         UpdateHeaderModel();
@@ -1942,9 +1972,12 @@ public sealed class AdvisorLoop : IDisposable
             _hud.SetMetrics(Num(reply["value"]), inCombat ? Num(reply["hp_pred"]) : null, Num(reply["floors_pred"]), latency);
         }
         JsonArray acts = (JsonArray)reply["actions"]!;
-        // The shared chest is a personal recommendation on screen. Only F10 allocates it.
-        int joint = acts.Count == 0 || _shownKind == DecisionKind.Treasure ? -1
-            : PartyDecision.Row(reply, (int)acts[0]!["row"]!);
+        // Use the same validated row as autoplay. Keep the original order and
+        // probabilities for chests, including when both picks are the same.
+        int original = acts.Count == 0 ? -1 : (int)acts[0]!["row"]!;
+        int planned = PartyDecision.Row(reply, original);
+        int joint = _shownKind == DecisionKind.Treasure ? -1 : planned;
+        var (personalPick, autoPick, assignedRelic) = PickLabels(reply, original, planned);
         bool waitingAtCamp = _shownKind == DecisionKind.Rest && reply["party"]?["waiting"] != null;
         List<(HudRow row, int count, int first, int firstOrder)> merged = new List<(HudRow, int, int, int)>();
         for (int i = 0; i < acts.Count; i++)
@@ -2019,18 +2052,19 @@ public sealed class AdvisorLoop : IDisposable
         if (reply["party"] is JsonObject party)
         {
             summary = PartyDecision.Summary(party, Labels.Chinese);
-            footer = PartyDecision.Detail(party, _shownLabels, Labels.Chinese) + "\n" + footer;
+            footer = PartyDecision.Detail(party, _shownLabels, Labels.Chinese, _scanner.Context?.LocalSeat ?? -1) + "\n" + footer;
         }
         else if (multiplayer && _shownKind == DecisionKind.Rest && joint >= 0 && joint < _shownActions.Count
             && _shownActions[joint].Source.Object is MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption)
         {
             summary = Labels.Chinese ? "疗愈缺少团队复核，请手动选择" : "Mend review unavailable. Choose manually.";
         }
-        _hud.SetRows(rows, extra, summary, footer);
+        _hud.SetRows(rows, extra, summary, footer, personalPick, autoPick);
         if (waitingAtCamp) merged.Clear(); // Keep the policy visible without highlighting a premature click.
-        MarkOnGameUi(merged);
+        MarkOnGameUi(merged, assignedRelic);
     }
 
+    private int _assignedRelic = -1;
     private long _lastMarked = -1;
     private readonly List<(int row, double prob)> _ranked = new List<(int, double)>();
     private double _nextResolve;
@@ -2042,16 +2076,20 @@ public sealed class AdvisorLoop : IDisposable
             return;
         }
         _nextResolve = now + 400;
-        _marks.Set(_shownKind, _shownActions, _shownSelKind, _shownPicked, _shownSelection, _ranked, _shownState == ScanState.Auto);
+        DrawMarks();
     }
 
-    private void MarkOnGameUi(IReadOnlyList<(HudRow row, int count, int first, int firstOrder)> merged)
+    private void DrawMarks() => _marks.Set(_shownKind, _shownActions, _shownSelKind, _shownPicked, _shownSelection,
+        _ranked, _shownState == ScanState.Auto, _assignedRelic);
+
+    private void MarkOnGameUi(IReadOnlyList<(HudRow row, int count, int first, int firstOrder)> merged, int assignedRelic = -1)
     {
         if (_settings.Visible || _lastMarked == _serial)
         {
             return;
         }
         _lastMarked = _serial;
+        _assignedRelic = assignedRelic;
         List<(int row, double prob)> ranked = _ranked;
         ranked.Clear();
         if (_shownState == ScanState.Auto)
@@ -2064,15 +2102,18 @@ public sealed class AdvisorLoop : IDisposable
         else
         {
             int maxMarks = _cfg.HighlightTopK;
-            for (int i = 0; i < merged.Count && ranked.Count < maxMarks; i++)
+            // Top K controls personal marks. When highlights are enabled the
+            // separate allocation should also be visible, even with K = 1.
+            for (int i = 0; maxMarks > 0 && i < merged.Count; i++)
             {
-                if (!merged[i].row.Banned)
+                if (ranked.Count >= maxMarks && assignedRelic < 0) break;
+                if (!merged[i].row.Banned && (ranked.Count < maxMarks || merged[i].first == assignedRelic))
                 {
                     ranked.Add((merged[i].first, merged[i].row.Prob));
                 }
             }
         }
-        _marks.Set(_shownKind, _shownActions, _shownSelKind, _shownPicked, _shownSelection, ranked, _shownState == ScanState.Auto);
+        DrawMarks();
         if (_shownKind == DecisionKind.Map && LastScan?.IsMultiplayer == true
             && _scanner.Context?.Run is { } run)
         {

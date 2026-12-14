@@ -126,7 +126,7 @@ internal static class PartyDecision
         return original;
     }
 
-    public static string Detail(JsonObject party, IReadOnlyList<string> labels, bool zh)
+    public static string Detail(JsonObject party, IReadOnlyList<string> labels, bool zh, int localSeat)
     {
         string note = zh ? "首项为团队建议，列表百分比为本机模型偏好。" : "Team pick first. Percentages show local policy.";
         if (party["recipient_values"] is JsonArray values)
@@ -144,10 +144,19 @@ internal static class PartyDecision
                     ? $"{labels[i]}  {(double)e!["value"]!:P2}" : ""));
         }
         if (party["assignments"] is JsonArray rows)
-            return (zh ? "列表和高亮为个人偏好。F10 自动分配如下。\n"
-                       : "The list and highlights show your preferences. F10 allocation\n")
-                + string.Join("\n", rows.Select((r, i) =>
-                (int?)r is int idx && idx >= 0 && idx < labels.Count ? $"P{i + 1}  {labels[idx]}" : ""));
+        {
+            var lines = new List<string>();
+            var locked = party["locked"] as JsonArray;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if ((int?)rows[i] is not int idx || idx < 0 || idx >= labels.Count) continue;
+                string who = i == localSeat ? (zh ? "（你）" : " (you)") : "";
+                string voted = locked != null && i < locked.Count && (bool?)locked[i] == true
+                    ? (zh ? " · 已投票" : " · voted") : "";
+                lines.Add($"P{i + 1}{who}  {labels[idx]}{voted}");
+            }
+            return string.Join("\n", lines);
+        }
         if (party["support"] is JsonArray support)
             return note + "\n" + string.Join("  ", support.Select((p, i) => $"P{i + 1}  {(double)p!:P1}"));
         return note;
@@ -164,8 +173,8 @@ internal static class PartyDecision
         if (party["mean"] is JsonValue score)
             return zh ? $"团队路线 · {party["covered"]} 席平均偏好 {score.GetValue<double>():P1}"
                 : $"Team route · {party["covered"]} seats · mean preference {score.GetValue<double>():P1}";
-        if (party["slots"] is JsonArray slots)
-            return (zh ? "F10 自动分配 · " : "F10 allocation · ") + string.Join("  ", slots.Select((s, i) => $"P{i + 1} → #{(int)s! + 1}"));
+        if (party["assignments"] is JsonArray)
+            return zh ? "列表百分比为个人选择率 · 分配已考虑队友投票" : "Personal probabilities · Allocation respects votes";
         return "";
     }
 }

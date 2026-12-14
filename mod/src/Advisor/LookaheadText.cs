@@ -82,7 +82,7 @@ internal static class LookaheadText
         {
             basis = zh ? $"树搜索 · {search["sweeps"]} 组" : $"MCTS · {search["sweeps"]} sweeps";
             if (search["choice"] is JsonValue choice && choice.TryGetValue(out int row) && row >= 0 && row < labels.Count)
-                summary = (zh ? "自动候选 → " : "Autoplay → ") + labels[row] + " · " + summary;
+                basis += (zh ? " · 搜索候选 → " : " · Search candidate → ") + labels[row];
             else if (report["more"]?.GetValue<bool>() == false)
                 basis += " · " + SearchReason((string?)search["reason"], zh);
         }

@@ -408,8 +408,11 @@ public sealed class Highlighter
 
     public bool Enabled = true;
 
-    public Highlighter(Node parent, float scale)
+    private readonly string _autoKey;
+
+    public Highlighter(Node parent, float scale, string autoKey = "F10")
     {
+        _autoKey = autoKey;
         _scale = scale;
         _layer = new CanvasLayer { Layer = 89, Name = "SpireAdvisorHighlights" };
         parent.AddChild(_layer);
@@ -463,7 +466,7 @@ public sealed class Highlighter
 
     /// <summary>Marks the actions of <paramref name="ranked"/> (row index, probability, already merged by label) on the game UI.</summary>
     public void Set(DecisionKind kind, IReadOnlyList<LegalAction> actions, CardSelectKind selKind, IReadOnlyCollection<CardModel> picked, CardSelectBuilder? selection,
-        IReadOnlyList<(int row, double prob)> ranked, bool auto)
+        IReadOnlyList<(int row, double prob)> ranked, bool auto, int assignedRelic = -1)
     {
         Clear();
         if (!Enabled)
@@ -493,17 +496,26 @@ public sealed class Highlighter
                 m.Rank = rank;
                 m.Role = t.Role;
                 string pct = (ranked[rank].prob * 100).ToString(ranked[rank].prob >= 0.995 ? "0" : "0.0") + "%";
-                m.Badge.Text = t.Role == 1
-                    ? (zh ? "目标" : "target")
-                    : rank == 0 ? (auto ? (zh ? "自动 " : "auto ") : (zh ? "推荐 " : "best ")) + pct : (rank + 1) + "  " + pct;
-                Color c = rank == 0 ? Hud.Gold : new Color(0.55f, 0.80f, 0.86f);
+                bool chest = kind == DecisionKind.Treasure && assignedRelic >= 0;
+                bool allocated = chest && ranked[rank].row == assignedRelic;
+                bool emphasized = rank == 0 || allocated;
+                if (chest && rank == 0)
+                    m.Badge.Text = (zh ? "个人" : "Personal") + (allocated ? $" + {_autoKey}" : "") + " " + pct;
+                else if (allocated)
+                    m.Badge.Text = _autoKey + (zh ? " 分配" : " pick");
+                else
+                    m.Badge.Text = t.Role == 1
+                        ? (zh ? "目标" : "target")
+                        : rank == 0 ? (auto ? (zh ? "自动 " : "auto ") : (zh ? "推荐 " : "best ")) + pct : (rank + 1) + "  " + pct;
+                Color c = rank == 0 ? Hud.Gold : allocated ? Hud.AutoPick : new Color(0.55f, 0.80f, 0.86f);
                 m.Style.BorderColor = t.Role == 1 ? new Color(0.92f, 0.43f, 0.35f) : c;
-                m.Style.BgColor = rank == 0 && t.Role == 0 ? new Color(Hud.Gold, 0.10f) : new Color(0, 0, 0, 0);
-                m.Style.ShadowSize = rank == 0 ? (int)(10 * _scale) : 0;
-                m.Style.SetBorderWidthAll(Math.Max(1, (int)((rank == 0 ? 3 : 2) * _scale)));
-                m.Badge.AddThemeColorOverride("font_color", rank == 0 && t.Role == 0 ? new Color(0.08f, 0.07f, 0.05f) : Hud.Cream);
+                m.Style.BgColor = emphasized && t.Role == 0 ? new Color(c, 0.10f) : new Color(0, 0, 0, 0);
+                m.Style.ShadowSize = emphasized ? (int)(10 * _scale) : 0;
+                m.Style.ShadowColor = new Color(c, 0.35f);
+                m.Style.SetBorderWidthAll(Math.Max(1, (int)((emphasized ? 3 : 2) * _scale)));
+                m.Badge.AddThemeColorOverride("font_color", emphasized && t.Role == 0 ? new Color(0.08f, 0.07f, 0.05f) : Hud.Cream);
                 StyleBoxFlat badgeBox = (StyleBoxFlat)m.Badge.GetThemeStylebox("normal");
-                badgeBox.BgColor = t.Role == 1 ? new Color(0.55f, 0.18f, 0.14f, 0.92f) : rank == 0 ? new Color(Hud.Gold, 0.95f) : new Color(0.08f, 0.10f, 0.13f, 0.88f);
+                badgeBox.BgColor = t.Role == 1 ? new Color(0.55f, 0.18f, 0.14f, 0.92f) : emphasized ? new Color(c, 0.95f) : new Color(0.08f, 0.10f, 0.13f, 0.88f);
             }
         }
         // the recommended action's frame and badge are drawn last, i.e. on top of neighbouring marks (small crystal cells)

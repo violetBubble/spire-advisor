@@ -132,6 +132,23 @@ class TeamMenus(unittest.TestCase):
         with self.assertRaises(Unsupported):
             allocation(np.ones((3, 2)), [None] * 3)
 
+    def test_chest_keeps_personal_pick_when_assignment_and_votes_change(self):
+        frames = [self.frame(0, Kind.TREASURE), self.frame(1, Kind.TREASURE, reverse=True)]
+        models = [self.model([.93, .07]), self.model([.001, .999])]
+        # Row 0 is a potion. The first relic in the room is action row 1.
+        policy = [dict(row=i, banned=i == 0) for i in (1, 2, 0)]
+        local = self.frame(0, Kind.TREASURE, potion=True)
+        plan = recommend(local, policy, frames, models)
+        self.assertEqual((plan["original"], plan["row"]), (1, 2))
+        self.assertEqual(plan["assignments"], [2, 1])
+        self.assertEqual(plan["slots"], [1, 0])
+        voted = self.frame(0, Kind.TREASURE, potion=True, reserved=1)
+        updated = recommend(voted, policy, frames, models)
+        self.assertEqual((updated["original"], updated["row"]), (1, 1))
+        self.assertEqual(updated["assignments"], [1, 2])
+        self.assertEqual(updated["locked"], [False, True])
+        self.assertEqual([a["row"] for a in policy], [1, 2, 0])
+
     def test_unrelated_potion_veto_does_not_block_the_team(self):
         frames = [self.frame(i) for i in range(2)]
         models = [self.model([.4, .6]), self.model([.3, .7])]

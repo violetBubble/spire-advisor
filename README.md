@@ -26,7 +26,7 @@
 
 ## Model lookahead / 模型分支推演
 
-**v1.9.0-coop.10** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
+**v1.9.0-coop.11** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
 
 | F11 模式 | 战斗预算 | 局外预算 | 战斗最多连续决策 / 抽样组 |
 |---|---:|---:|---:|
@@ -35,7 +35,7 @@
 | 均衡 Balanced（默认） | 500 ms | 1500 ms | 7 / 4 |
 | 深入 Deep | 2000 ms | 5000 ms | 12 / 16 |
 
-- **如何开启** 在 F11 选择「均衡」或「深入」，再开启「战斗树搜索（实验）」。默认关闭，切换后从下一次推理请求生效。快速模式只做一次抽样，仅供查看。战斗中的 F9、高亮和主列表保留上游推荐。联机路线和共享宝箱分配独立生效。队友疗愈默认关闭。
+- **如何开启** 在 F11 选择「均衡」或「深入」，再开启「战斗树搜索（实验）」。默认关闭，切换后从下一次推理请求生效。快速模式只做一次抽样，仅供查看。战斗中的 F9、高亮和主列表保留上游推荐。树搜索最终选出不同动作时，面板会并列显示「模型首选」和「F10 树搜索」。联机路线和共享宝箱分配独立生效。队友疗愈默认关闭。
 - **F10 何时改选** 每组假设覆盖所有合法起手，后续用 PUCT 树搜索，模型策略引导探索，在下一回合抽牌后用同一角色模型的 P(Win) 估值回传。至少两组完整比较且估值向量有差异，候选的平均估值最高，并在每组按显示精度都并列或独占第一、严格超过原推荐，才可能改选。没有给攻击、防御、结束回合或任何牌额外加减分。
 - **保留原推荐的情况** 上游 UXGuard 干预、强制选择、危险阶段标记、分支不完整、清场或倒下导致估值时间点不同、样本不足或结论不稳定。F7 显示比较组数与结果。主面板出现「自动候选」时，F10 仍会在点击前复核现场，局面变化后重新决策。
 - **耗时** 推演与 F10 点击延迟并行。树搜索等待从收到原推荐开始，均衡最多 500 ms，深入最多 2 秒。到时没有最终报告就执行原推荐。已开始的模型批次可能稍晚结束，新局面会抢占后续计算。
@@ -48,7 +48,7 @@
 - **局外**。选牌与跳过、卡包、已知奖励、商店购买、删牌、升级、休息、公开的确定性预览等按相同地图和库存比较。打铁及商店删牌展示已评估目标的范围。同层估值不包含未结算的额外遗物触发。地图保持资源不变，按单人模型或团队推荐逐层展开可见路径，不提前确定问号房间的内容。
 - **覆盖边界**。复杂卡牌脚本、未公开的事件结局、尚未确定数值的敌人行动、特殊阶段及无法可靠模拟的组合可能只显示一步估值、公开提示或原推荐。预算耗尽也会留下未评估的分支。没有进行完整通关率对照实验。启用 `log_decisions` 可在决策日志的 `lookahead` 字段查看已返回的分支。
 
-**Experimental combat search** is off by default. Select Balanced or Deep in F11 and enable Combat search to let F10 use it. F7 shows the result. Combat highlights, F9 and the combat HUD keep the upstream policy. Co-op routes and chest allocation work independently. Mend is off by default. Each sweep covers every legal first action. PUCT uses the same model for continuations and backs up its next-turn P(Win) estimates. An alternative must beat the original and share the lead in every complete comparison, with at least two distinct sets of estimates. Upstream guard decisions take priority. Unknown outcomes, insufficient evidence and missing reports keep the original choice. The client checks the live state before acting. Public forecasts and sampled draws are conditional on allies holding. These comparisons do not establish a higher win rate.
+**Experimental combat search** is off by default. Select Balanced or Deep in F11 and enable Combat search to let F10 use it. F7 shows the result. Combat highlights, F9 and the probability list keep the upstream policy. If a completed search changes the F10 pick, both actions appear above the list. Co-op routes and chest allocation work independently. Mend is off by default. Each sweep covers every legal first action. PUCT uses the same model for continuations and backs up its next-turn P(Win) estimates. An alternative must beat the original and share the lead in every complete comparison, with at least two distinct sets of estimates. Upstream guard decisions take priority. Unknown outcomes, insufficient evidence and missing reports keep the original choice. The client checks the live state before acting. Public forecasts and sampled draws are conditional on allies holding. These comparisons do not establish a higher win rate.
 
 ### 离线复核
 
@@ -58,9 +58,9 @@
 
 ## Co-op Advisor / 联机顾问
 
-The co-op build **v1.9.0-coop.10** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
+The co-op build **v1.9.0-coop.11** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
 
-联机版 **v1.9.0-coop.10** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
+联机版 **v1.9.0-coop.11** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
 
 - **Team win** averages one estimate per supported seat on a shared view of the map, decks, relics, HP, potions and gold. Each role uses its matching checkpoint. Current hands, private choices and tactical combat state are excluded. This is a run-level estimate with no co-op calibration. Spectators keep receiving estimates while a teammate is alive. Death and revival trigger a fresh evaluation. The last model mean stays visible while the new request is pending. The local character model still chooses actions.
 - **团队胜率**按席位等权平均。每个席位由对应角色的模型根据公开地图、牌组、遗物、血量、药水和金币估算。重复角色也分席位计算。这里估的是整局通关前景，不计手牌、私人选项和本回合攻防，尚未用联机样本校准。出牌仍由本机角色模型负责。
@@ -70,12 +70,13 @@ The co-op build **v1.9.0-coop.10** targets Slay the Spire 2 **v0.115.0**. The ho
 - Click the estimate to display a seat's **resource impact** in percentage points (pp). It compares the current estimate to replacing the seat's HP, potions and gold score with the other players' mean.
 - 点击可切换到**资源影响**。固定模型基准，用其余队友的平均资源分替代该席位的分数，再比较团队估值。例如当前估值 62%，替代后 60%，显示 `+2.0 pp`（高 2 个百分点）。资源分只看血量比例、药水数量和金币，不衡量输出、支援或操作水平。
 - **团队路线** 联机地图按坐标对齐路线，用各席位角色模型在公开局面下的动作概率等权平均。每人一票，重复角色也各自计算。F10 只投下一站。推演开启时，后续路线也逐层采用相同方法，F11 的「联机路线」控制预览线显示。团队偏好不代表通关概率。
-- **共享宝箱** 列表和高亮保留本机模型选择率最高的遗物。F10 按团队方案自动分配，保留已投票的选择，在其他人各拿不同遗物的前提下，选择全队偏好概率之和最高的方案。同分按席位和宝箱槽位顺序决定。F7 可看每人分到的遗物。个人奖励和商店沿用个人推荐。
+- **共享宝箱** 列表上方同时显示「个人首选」和「F10 分配」的遗物名称，选中同一件时合并显示。宝箱上用金色标记个人首选，青绿色标记不同的 F10 分配。即使只显示第一名也能看到两项，关闭高亮时只在面板显示。列表百分比始终是个人选择率。F7 可看全队分配、自己的席位和已有投票。
+- **为什么两项会不同** F10 保留已投票的选择，在其他队员各拿不同遗物的前提下，选择全队偏好概率之和最高的方案。同分按席位和宝箱槽位顺序决定。投票变化时重新计算，F10 按点击前有效的方案投票。最终归属由游戏结算。个人奖励和商店沿用个人推荐。
 - **队友疗愈默认关闭** 火堆保留自己休息回血、锻造等个人操作。顾问不推荐给队友疗愈，F10 不会为疗愈等待或选人。游戏原有的手动疗愈仍可用。需要恢复时可在 F11「功能开关」中打开「队友疗愈」（配置项 `coop_mend`）。
 - **开启后的火堆顺序** 若本机首选疗愈且目标尚未行动，各席位模型先比较分别给每人疗愈后的团队估值。更适合接受疗愈的一方先做个人操作，同分按席位顺序，避免双方互等。F10 只会对已经在本次火堆成功完成操作的队友执行疗愈。选牌中、取消选择和等待超时都不算完成。
 - **开启后的疗愈复核** 队友操作结算后按实际血量和牌组重算。各席位的模型分别估算疗愈和本机最偏好的个人操作（休息或锻造）之后的通关前景，按席位等权平均。满血目标不追加疗愈。锻造按可模拟升级中最高的团队均值估算，实际选牌仍由本机模型决定。未模拟特殊触发，也没有设定固定血量线或修改模型分数。F7 可查看估值，关闭推演也会复核。
 - **显示与执行** 地图和火堆的团队建议排在首位，百分比保留本机模型的原始偏好。各端使用相同的 Mod、服务端和全队角色权重，公开局面相同时才可比较。缺少兼容权重或遇到无法估算的操作时保留个人推荐。若已开启队友疗愈且首选疗愈但无法完成复核，F10 等待手动处理。药水和上游强制操作优先。决策日志的 `party` 字段记录团队建议，`top3` 记录本机原始排序。
-- **Team choices** Each seat's model scores the same public positions. Map votes and previews use the mean travel policy. Shared chests keep the personal favorite highlighted. F10 maximizes total preference over distinct picks while respecting existing votes. F7 shows the allocation. Use matching checkpoints for every role on both clients.
+- **Team choices** Each seat's model scores the same public positions. Map votes and previews use the mean travel policy. Shared chests show your personal favorite and your F10 allocation by name, combining them when they match. Gold marks the favorite and teal marks a different allocation. Percentages show local preferences. F10 maximizes total preference over distinct picks while respecting existing votes. F7 shows all assignments and votes. Use matching checkpoints for every role on both clients.
 - **Campfires** Mend is off by default for recommendations and F10. Rest, Smith and manual targeting remain available. Enable “Mend Teammates” in F11 to opt in. When enabled, F10 waits for a successful choice by the intended recipient. To prevent mutual waits, the player whose hypothetical receipt of Mend yields the higher team estimate takes their personal action first. Seat order breaks ties. After settlement the models compare Mend with the local policy's preferred Rest or Smith on the updated public map. Smith uses the best team mean among projectable upgrades. The local model still chooses the actual card. Extra triggers are omitted. Missing estimates require a manual choice if Mend is preferred. This review works with lookahead off.
 - Each game client selects its model independently, including when two clients share one inference server.
 - 每个客户端独立选模，本地双开时可共用一个推理服务。

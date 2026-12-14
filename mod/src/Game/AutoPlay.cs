@@ -456,6 +456,7 @@ public sealed class AutoPlay
         }
 
         int targetRow;
+        int policyRow = -1;
         bool isAuto = scan.State == ScanState.Auto;
         if (isAuto)
         {
@@ -473,7 +474,8 @@ public sealed class AutoPlay
             {
                 return;
             }
-            targetRow = (int)arr[0]!["row"]!;
+            policyRow = (int)arr[0]!["row"]!;
+            targetRow = policyRow;
             if (multiplayer && d.Kind is DecisionKind.Map or DecisionKind.Treasure or DecisionKind.Rest)
                 targetRow = SpireAdvisor.Advisor.PartyDecision.Row(reply, targetRow);
         }
@@ -575,6 +577,8 @@ public sealed class AutoPlay
         _lastHumanMouseMoveMs = -10000;
         _lastClearedHoverControl = null;
         DecisionKind kind = d.Kind;
+        string? policyLabel = policyRow >= 0 && policyRow < d.Actions.Count && policyRow != targetRow
+            ? Labels.Of(d, policyRow) : null;
         CoopTurnResume? ending = multiplayer && kind == DecisionKind.Combat && d.Actions[targetRow].Verb == Verb.EndTurn
             && d.Episode.LocalPlayer.PlayerCombatState != null
             ? new CoopTurnResume(d.Episode) : null;
@@ -583,7 +587,11 @@ public sealed class AutoPlay
             : searched ? loop.TryApplyChecked(d, targetRow, false) : Assist.TryApply(d, targetRow);
         if (applied)
         {
-            if (searched) Log.Info($"combat search applied: row {originalRow} -> {targetRow}");
+            if (policyLabel != null)
+            {
+                string source = searched ? "combat search" : $"party {kind}";
+                Log.Info($"{source} applied: row {policyRow} -> {targetRow} ({policyLabel} -> {_plannedLabel})");
+            }
             if (kind != DecisionKind.CardSelect) _endedTurn = ending;
             Log.Info($"autoplay click: {kind}{(isAuto ? "/auto" : "")} -> {_plannedLabel}");
         }

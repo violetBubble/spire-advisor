@@ -29,6 +29,7 @@ public sealed class Hud : IDisposable
     public static readonly Color GoldDim = new Color(0.62f, 0.50f, 0.30f);
     public static readonly Color Cream = new Color(0.95f, 0.91f, 0.82f);
     public static readonly Color Muted = new Color(0.66f, 0.64f, 0.60f);
+    public static readonly Color AutoPick = new Color(0.39f, 0.89f, 0.76f);
     public static readonly Color Good = new Color(0.47f, 0.84f, 0.52f);
     public static readonly Color Mid = new Color(0.96f, 0.77f, 0.33f);
     public static readonly Color Bad = new Color(0.92f, 0.43f, 0.35f);
@@ -87,6 +88,8 @@ public sealed class Hud : IDisposable
     private readonly Button[] _actionBtns = new Button[3];
     private readonly Action?[] _actionHandlers = new Action?[3];
     private string _actionSignature = "";
+    private readonly HBoxContainer _picks;
+    private readonly Label _personalPick, _autoPick;
     private readonly ScrollContainer _rowsScroll;
     private readonly VBoxContainer _rows;
     private readonly List<RowNodes> _rowNodes = new List<RowNodes>(MaxRows);
@@ -261,6 +264,17 @@ public sealed class Hud : IDisposable
         StyleBoxLine line = new StyleBoxLine { Color = new Color(accent, 0.35f), Thickness = Math.Max(1, (int)_scale) };
         sep.AddThemeStyleboxOverride("separator", line);
         _expandedRoot.AddChild(sep);
+
+        // Keep both choices above the scrolling policy list, even with Top N = 1.
+        _picks = Row(_expandedRoot, 12);
+        _picks.Visible = false;
+        _personalPick = MakeLabel(_picks, "", 15, ThemeAccent, bold: true);
+        _autoPick = MakeLabel(_picks, "", 15, AutoPick, bold: true);
+        foreach (var pick in new[] { _personalPick, _autoPick })
+        {
+            pick.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            pick.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        }
 
         _rowsScroll = new ScrollContainer
         {
@@ -727,8 +741,13 @@ public sealed class Hud : IDisposable
     }
 
     /// <summary>The ranked rows followed by eligible combat actions outside the top N.</summary>
-    public void SetRows(IReadOnlyList<HudRow> rows, IReadOnlyList<HudRow> extra, string extraTitle, string footer)
+    public void SetRows(IReadOnlyList<HudRow> rows, IReadOnlyList<HudRow> extra, string extraTitle, string footer,
+        string personalPick = "", string autoPick = "")
     {
+        _personalPick.Text = personalPick;
+        _autoPick.Text = autoPick;
+        _autoPick.Visible = autoPick.Length > 0;
+        _picks.Visible = personalPick.Length > 0;
         int n = 0;
         for (int i = 0; i < rows.Count && n < MaxRows; i++, n++)
         {
@@ -777,6 +796,7 @@ public sealed class Hud : IDisposable
             _rowNodes[i].Root.Visible = false;
         }
         _visibleRowCount = 0;
+        _picks.Visible = false;
         _extraHeader.Visible = false;
         _footer.Visible = false;
         ResetSize();
