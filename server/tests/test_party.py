@@ -80,6 +80,32 @@ class TeamMenus(unittest.TestCase):
                 return [], [np.log(probabilities)], [], None
         return Model()
 
+    def test_team_win_keeps_scoring_both_views_after_death_and_revival(self):
+        engine = _build_tiny_engine(vocab=self.v, catalog=self.catalog)
+        engine.model.character = "IRONCLAD"
+
+        def value(frames, *, want_g):
+            self.assertFalse(want_g)
+            frame, = frames
+            seat = frame.gvals[G.VIEW_SEAT]
+            self.assertEqual(frame.gvals[G.ACTING_SEAT], seat)
+            self.assertTrue(np.array_equal(frame.table(T.SEATS), self.seats))
+            return [], [], [frame.table(T.SEATS)[seat, P.HP] / 100], None
+
+        with patch.object(engine, "_party_model", return_value=engine.model), \
+                patch.object(engine.model, "forward_batch_with_trunk", side_effect=value):
+            for step, hp in enumerate(((45, 45), (45, 0), (20, 0), (40, 0), (40, 10), (0, 10))):
+                self.seats[:, P.HP] = hp
+                self.seats[:, P.ALIVE] = self.seats[:, P.HP] > 0
+                frames = [self.frame(i).payload for i in range(2)]
+                req = dict(op="team_win", id=step, sizes=list(map(len, frames)))
+                result = engine.handle_request(req, b"".join(frames))
+                self.assertEqual(result["covered"], 2)
+                self.assertEqual(result["id"], step)
+                self.assertAlmostEqual(result["pwin"], sum(hp) / 200)
+                self.assertNotIn("actions", result)
+        self.assertFalse(engine.games)
+
     def test_map_aligns_coordinates_and_projects_same_next_fork(self):
         frames = [self.frame(0), self.frame(1, reverse=True)]
         models = [self.model([.6, .4]), self.model([.9, .1])]

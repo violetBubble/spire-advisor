@@ -21,9 +21,8 @@ internal readonly record struct WinRateOption(string Caption, string Detail, dou
 internal sealed class CoopWinRate
 {
     private RunContext? _context;
-    private double _observedStrength;
-    private double? _localBaseline, _teamBaseline;
-    private double _meanStrength, _requestedStrength;
+    private double? _localProbability, _teamProbability;
+    private int _aliveSeats;
     private int _covered, _requestedFloor;
     private long _pending;
     private double _nextCheck, _nextRetry;
@@ -32,7 +31,7 @@ internal sealed class CoopWinRate
 
     public IReadOnlyList<WinRateOption>? Options { get; private set; }
     public int Selected { get; private set; }
-    public bool HasOverview => _teamBaseline.HasValue || _pending != 0;
+    public bool HasOverview => _teamProbability.HasValue || _pending != 0;
 
     public void Select(int index)
     {
@@ -40,6 +39,14 @@ internal sealed class CoopWinRate
         {
             Selected = index;
         }
+    }
+
+    private static int AliveSeats(IReadOnlyList<Player> players)
+    {
+        int mask = 0;
+        for (int seat = 0; seat < players.Count; seat++)
+            if (players[seat].Creature.IsAlive) mask |= 1 << seat;
+        return mask;
     }
 
     public void Refresh(RunContext? context)
@@ -62,6 +69,15 @@ internal sealed class CoopWinRate
 
         bool zh = Labels.Chinese;
         IReadOnlyList<Player> players = context.Run.Players;
+        int alive = AliveSeats(players);
+        if (alive != _aliveSeats)
+        {
+            // Invalidate any in-flight pre-death or pre-revival reply and bypass
+            // the normal sampling interval. Do not reset the user's selection.
+            _aliveSeats = alive;
+            _pending = 0;
+            _nextCheck = _nextRetry = 0;
+        }
         var options = new WinRateOption[players.Count + 1];
         Span<double> strengths = stackalloc double[players.Count];
         double totalStrength = 0;
@@ -71,13 +87,15 @@ internal sealed class CoopWinRate
             totalStrength += strengths[seat];
         }
 
-        _meanStrength = totalStrength / players.Count;
-        bool localOnly = !_expectTeam && _teamBaseline == null && _localBaseline != null;
+        bool localOnly = !_expectTeam && _teamProbability == null && _localProbability != null;
         string team = localOnly ? (zh ? "本机估算" : "Local estimate") : (zh ? "团队胜率" : "Team win");
         string detail = _covered > 0
             ? team + (zh ? $"（已评估 {_covered}/{players.Count} 席）" : $" ({_covered}/{players.Count} seats evaluated)")
             : team;
-        double? teamWin = Estimate(_meanStrength);
+        // Only the separate resource-impact view uses the strength heuristic.
+        // Hold the last model result until a fresh public snapshot is scored.
+        double? teamWin = _expectTeam ? _teamProbability : _localProbability;
+        double? baseline = teamWin is double p ? Logit(p) - totalStrength / players.Count : null;
         options[0] = new WinRateOption(team, detail, teamWin);
         for (int seat = 0; seat < players.Count; seat++)
         {
@@ -93,7 +111,8 @@ internal sealed class CoopWinRate
             // Replacing just this seat's score with the other seats' mean makes that the new team mean.
             // Keep the original model baseline fixed, including for the local player.
             double others = (totalStrength - strengths[seat]) / (players.Count - 1);
-            options[seat + 1] = new WinRateOption(caption, seatDetail, teamWin - Estimate(others), IsImpact: true);
+            double? otherWin = baseline is double b ? 1 / (1 + Math.Exp(-(b + others))) : null;
+            options[seat + 1] = new WinRateOption(caption, seatDetail, teamWin - otherWin, IsImpact: true);
         }
 
         Options = options;
@@ -107,7 +126,7 @@ internal sealed class CoopWinRate
     public void RequestOverview(AdvisorClient client, FrameSource frames, double now, ref long serial)
     {
         if (_context is not { } context || !client.Connected || client.Hello?["team_win"]?.GetValue<bool>() != true
-            || context.Run.Players.Count > 4 || now < _nextCheck || context.RunManager.IsChangingRooms
+            || _aliveSeats == 0 || context.Run.Players.Count > 4 || now < _nextCheck || context.RunManager.IsChangingRooms
             || context.Run.Map == null || (_pending != 0 && now < _nextRetry))
         {
             return;
@@ -128,11 +147,10 @@ internal sealed class CoopWinRate
             }
             if (_lastOverview == hash && now < _nextRetry) return;
             _lastOverview = hash;
-            _requestedStrength = _meanStrength;
             _requestedFloor = context.Run.TotalFloor;
             _nextRetry = now + 15000;
             // Once a fallback is shown, keep it until a usable overview actually arrives.
-            if (_localBaseline == null) _expectTeam = true;
+            if (_localProbability == null) _expectTeam = true;
             _pending = ++serial;
             client.PostControl(new Request
             {
@@ -143,7 +161,7 @@ internal sealed class CoopWinRate
         }
         catch (Exception error)
         {
-            if (_teamBaseline == null) _expectTeam = false;
+            if (_teamProbability == null) _expectTeam = false;
             _nextCheck = now + 5000;
             Log.Warn($"party overview unavailable: {error.Message}");
         }
@@ -156,7 +174,8 @@ internal sealed class CoopWinRate
             return (string?)reply["op"] == "team_win";
         }
         _pending = 0;
-        if (_context == null || _context.Run.TotalFloor != _requestedFloor)
+        if (_context == null || _context.Run.TotalFloor != _requestedFloor
+            || AliveSeats(_context.Run.Players) != _aliveSeats)
         {
             _nextCheck = _nextRetry = 0;
             return true;
@@ -166,26 +185,18 @@ internal sealed class CoopWinRate
             && reply["covered"]?.GetValue<int>() is int covered && covered > 0)
         {
             _expectTeam = true;
-            _teamBaseline = Logit(probability) - _requestedStrength;
+            _teamProbability = probability;
             _covered = covered;
         }
         else
         {
             _expectTeam = false;
             _covered = 0;
-            _teamBaseline = null;
+            _teamProbability = null;
             Log.Warn("party overview unavailable: " + ((string?)reply["error"] ?? "no compatible character models"));
         }
         Refresh(_context);
         return true;
-    }
-
-    public void RecordObservation()
-    {
-        if (_context is { } context)
-        {
-            _observedStrength = Strength(context.LocalPlayer);
-        }
     }
 
     public void ApplyModelEstimate(double probability)
@@ -194,7 +205,7 @@ internal sealed class CoopWinRate
         {
             return;
         }
-        _localBaseline = Logit(probability) - _observedStrength;
+        _localProbability = probability;
         Refresh(_context);
     }
 
@@ -206,12 +217,13 @@ internal sealed class CoopWinRate
 
     private void ResetEstimate()
     {
-        _localBaseline = _teamBaseline = null;
+        _localProbability = _teamProbability = null;
         _covered = 0;
         _pending = 0;
         _expectTeam = false;
         _lastOverview = 0;
-        _observedStrength = _nextCheck = _nextRetry = 0;
+        _aliveSeats = 0;
+        _nextCheck = _nextRetry = 0;
     }
 
     private static double Logit(double probability)
@@ -219,10 +231,6 @@ internal sealed class CoopWinRate
         double p = Math.Clamp(probability, 0.000001, 0.999999);
         return Math.Log(p / (1 - p));
     }
-
-    private double? Estimate(double strength) => (_expectTeam ? _teamBaseline : _localBaseline) is double baseline
-        ? 1 / (1 + Math.Exp(-(baseline + strength)))
-        : null;
 
     private static double Strength(Player player)
     {

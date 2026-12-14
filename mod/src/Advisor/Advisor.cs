@@ -1153,10 +1153,10 @@ public sealed class AdvisorLoop : IDisposable
             _autoPlayWarning = "";
         }
         _coopWinRate.Refresh(_scanner.Context);
-        if (r.State != ScanState.Busy || r.Note is nameof(NotReady.ReadyToEndTurn) or "waiting for teammates")
-        {
+        // Team estimates use public map frames. A spectator may never have a
+        // local action during the rest of combat, but the party can still change.
+        if (r.Note != "room change")
             _coopWinRate.RequestOverview(_client, _frames, nowMs, ref _controlSerial);
-        }
         UpdateWinRateDisplay();
         if (r.State == ScanState.Busy)
         {
@@ -1327,7 +1327,6 @@ public sealed class AdvisorLoop : IDisposable
             Directory.CreateDirectory(dir);
             File.WriteAllBytes(Path.Combine(dir, $"{_serial:D5}-{d.Kind}{(r.State == ScanState.Auto ? "-auto" : "")}.bin"), frame);
         }
-        _coopWinRate.RecordObservation();
         _analysis = null;
         if (d.Kind == DecisionKind.Map) _marks.SetMapRoute(null);
         _analysisMode = _cfg.Lookahead;
@@ -2128,6 +2127,7 @@ public sealed class AdvisorLoop : IDisposable
     private static string BusyText(string note) => note switch
     {
         "EnemySide" => "敌方回合",
+        "Dead" => "观战中",
         "ExecutorRunning" or "QueueNotEmpty" or "busy" => "动作执行中",
         "EndingPlayerTurn" => "回合结束中",
         "ReadyToEndTurn" or "waiting for teammates" => "等待队友",
