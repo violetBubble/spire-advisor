@@ -42,6 +42,7 @@ internal static class LookaheadText
 
     private static string SearchReason(string? reason, bool zh) => reason switch
     {
+        "budget" => zh ? "已到时间上限 · 保留原推荐" : "Time limit · Keep policy",
         "terminal" => zh ? "分支提前结束 · 保留原推荐" : "Early outcome · Keep policy",
         "incomplete" => zh ? "分支未能全部推到下回合" : "Incomplete projections",
         "insufficient" => zh ? "完整比较不足两组" : "Fewer than two comparisons",
@@ -60,6 +61,10 @@ internal static class LookaheadText
         bool combat = (string?)report["kind"] == "combat";
         bool route = (string?)report["kind"] == "route";
         string summary = zh ? $"推演 {rows.Count}/{legal}" : $"Projected {rows.Count}/{legal}";
+        var joint = report["joint"] as JsonObject;
+        if (joint != null)
+            summary = zh ? $"联合推演 {rows.Count}/{legal} · {report["scenarios"]}/{joint["samples"]} 组"
+                         : $"Co-op {rows.Count}/{legal} · {report["scenarios"]}/{joint["samples"]} samples";
         if (combat && report["intents"] is JsonArray intents)
         {
             string next = string.Join(" → ", intents.Select(item => Intent(item, zh)));
@@ -86,8 +91,25 @@ internal static class LookaheadText
             else if (report["more"]?.GetValue<bool>() == false)
                 basis += " · " + SearchReason((string?)search["reason"], zh);
         }
-        if (combat && (bool)report["coop"]!) basis += zh ? " · 假设队友不再行动" : " · Allies hold";
+        if (joint != null)
+        {
+            basis = basis.Replace(zh ? "树搜索" : "MCTS", zh ? "联合搜索" : "Co-op search");
+            basis += zh ? " · 队友公开牌组抽样" : " · Sampled public decks";
+        }
+        else if (combat && (bool)report["coop"]!) basis += zh ? " · 假设队友不再行动" : " · Allies hold";
         lines.Add($"{basis} · {report["elapsed_ms"]} ms");
+        if (joint?["example"] is JsonArray { Count: > 0 } example)
+        {
+            var steps = example.OfType<JsonObject>().Take(8).Select(step =>
+                $"P{(int)step["seat"]! + 1}" + ((string?)step["verb"] switch
+                {
+                    "END_TURN" => zh ? "结束" : " pass",
+                    "PLAY_CARD" => zh ? "出牌" : " play",
+                    "SELECT_CARD" => zh ? "选牌" : " select",
+                    _ => zh ? "药水" : " potion"
+                }));
+            lines.Add((zh ? "假设顺序 " : "Example ") + string.Join(" → ", steps));
+        }
         if (report["compared"] is JsonValue compared)
             lines.Add(zh ? $"相同假设下比较 {compared} 项，平局不计领先" : $"Comparing {compared} options, ties excluded");
         var seen = new HashSet<string>();
@@ -104,7 +126,11 @@ internal static class LookaheadText
             else if (item["value"] is JsonValue estimate)
             {
                 value = combat ? ((bool)item["next_turn"]! ? (zh ? "下回合 " : "Next ") : (zh ? "一步 " : "One step ")) : "";
+                if (joint != null)
+                    value = zh ? "团队 " : "Team ";
                 value += Percent(estimate);
+                if (joint != null && (int?)item["clears"] > 0)
+                    value += zh ? $" · 清场 {item["clears"]}/{item["samples"]}" : $" · Clear {item["clears"]}/{item["samples"]}";
                 if (item["next_mean"] is JsonValue mean && (!(bool)item["next_turn"]! || (int)report["scenarios"]! > 1))
                     value += (zh ? " · 下回合均值 " : " · Next avg ") + Percent(mean);
                 if (item["first"] is JsonValue first)

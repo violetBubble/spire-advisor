@@ -2035,6 +2035,7 @@ class AdvisorEngine:
                 "server": "advisor/1",
                 "team_win": True,
                 "party_decisions": 1,
+                "joint_combat": 1,
                 "rest_review": 1,
                 "lookahead": 1,
                 "combat_search": 1,
@@ -2748,10 +2749,31 @@ class AdvisorEngine:
                 if len(pending) == 3:
                     job = pending[2]
                 else:
-                    _, model, game, mode, payload, actions, search, heals = pending
+                    _, model, game, mode, payload, actions, search, heals, deck_bytes = pending
                     track = self.games.get(game)
                     job = Lookahead(model, parse_frame(payload), actions, mode,
                                     track.history if track else None, search=search, mend_heals=heals)
+                    if deck_bytes and job.combat and mode != "fast" and len(job.legal) > 1:
+                        try:
+                            from spire.joint import Joint
+                            deck = parse_frame(deck_bytes, verify_hashes=True)
+                            seats = job.source.table(Table.SEATS)
+                            dread = model.is_dread
+                            models = {}
+                            for i, seat in enumerate(seats):
+                                if not seat[SeatCol.ALIVE]:
+                                    continue
+                                role = model.vocab.name("character", int(seat[SeatCol.CHARACTER_ID]))
+                                m = model if i == job.source.gvals[G.ACTING_SEAT] else self._party_model(role, dread)
+                                if (m is None or job.source.vocab_hash not in m.accepted_vocab_hashes
+                                        or int(job.source.header[schema_mod.H.N_TABLES]) not in m.allowed_n_tables):
+                                    break
+                                models[i] = m
+                            else:
+                                if len(models) > 1:
+                                    job = Joint(job, deck, models, search)
+                        except Exception as error:
+                            log.debug("Joint hypothesis unavailable: %s", error)
                 result = job.step()
                 if result["more"]:
                     self._analysis = (req_id, self.model, job)
@@ -2778,6 +2800,12 @@ class AdvisorEngine:
                 raise ValueError("op 'infer' requires 'id'")
             if "game" not in header:
                 raise ValueError("op 'infer' requires 'game'")
+            deck_bytes = b""
+            if "joint_size" in header:
+                size = header["joint_size"]
+                if type(size) is not int or not 0 < size < len(frame_bytes) or "party_sizes" in header:
+                    raise ValueError("invalid joint deck length")
+                frame_bytes, deck_bytes = frame_bytes[:-size], frame_bytes[-size:]
             party_payload = b""
             if "party_sizes" in header:
                 size = header.get("local_size")
@@ -2811,7 +2839,7 @@ class AdvisorEngine:
                     and not reply.get("character_mismatch") and reply.get("actions")):
                 search = header.get("combat_search") is True and search_eligible(reply)
                 self._analysis = (header["id"], self.model, header["game"], mode, frame_bytes,
-                                  reply["actions"], search, header.get("mend_heals"))
+                                  reply["actions"], search, header.get("mend_heals"), deck_bytes)
             return reply
         if op == "list_models":
             if frame_bytes:

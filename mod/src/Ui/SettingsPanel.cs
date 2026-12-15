@@ -291,6 +291,11 @@ public sealed class SettingsPanel : IDisposable
             v => { _cfg.CombatSearch = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
+        AddTogglePill(analysisRow, zh ? "联机联合推演（公开牌组抽样）" : "Co-op planning (sample public decks)",
+            () => _cfg.JointCombat,
+            v => { _cfg.JointCombat = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
         // ---- Section 1: Model Selection (Auto / Manual) ----
         _modelAutoActiveStyle = MakeStyle(new Color(Hud.Good, 0.20f), new Color(Hud.Good, 0.82f), 6, 8, 4);
         _modelManualActiveStyle = MakeStyle(new Color(accent, 0.22f), new Color(accent, 0.90f), 6, 8, 4);

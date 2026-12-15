@@ -86,7 +86,7 @@ public sealed class AdvisorLoop : IDisposable
     private JsonObject? _reply;
     private JsonObject? _analysis, _askedAnalysis;
     private string _analysisMode = "";
-    private bool _searchEnabled, _searchRequested;
+    private bool _searchEnabled, _searchRequested, _jointEnabled;
     private double _searchUntil;
     private double? _runPwin;
     private double _encodeMs;
@@ -217,12 +217,13 @@ public sealed class AdvisorLoop : IDisposable
                     RequestImmediateScan();
                 }
             }
-            if (_analysisMode != _cfg.Lookahead || _searchEnabled != _cfg.CombatSearch)
+            if (_analysisMode != _cfg.Lookahead || _searchEnabled != _cfg.CombatSearch || _jointEnabled != _cfg.JointCombat)
             {
                 _client.CancelAnalysis();
                 _analysis = null;
                 _analysisMode = _cfg.Lookahead;
                 _searchEnabled = _cfg.CombatSearch;
+                _jointEnabled = _cfg.JointCombat;
                 _searchRequested = false;
             }
             _marks.Enabled = _cfg.HighlightEnabled;
@@ -1330,12 +1331,26 @@ public sealed class AdvisorLoop : IDisposable
         _analysis = null;
         if (d.Kind == DecisionKind.Map) _marks.SetMapRoute(null);
         _analysisMode = _cfg.Lookahead;
+        _jointEnabled = _cfg.JointCombat;
         _searchEnabled = _cfg.CombatSearch;
         _searchRequested = false;
         if (_analysisMode != "off" && (r.State == ScanState.Ask || d.Kind == DecisionKind.Map)
             && _client.Hello?["lookahead"]?.GetValue<int>() == 1)
         {
             req.Header["lookahead"] = _analysisMode;
+            if (_jointEnabled && r.IsMultiplayer && d.Kind == DecisionKind.Combat && _analysisMode != "fast"
+                && _client.Hello?["joint_combat"]?.GetValue<int>() == 1 && d.Episode.Run.Players.Count <= 4)
+            {
+                try
+                {
+                    // Public permanent decks only. Do not change ViewSeat to
+                    // observe anyone else's hand or draw/discard piles.
+                    var deck = PartyDecision.EncodeOverview(_frames, d.Episode, PartyDecision.Overview(d.Episode), d.ActingSeat);
+                    req.Header["joint_size"] = deck.Length;
+                    req.Frame = req.Frame.Concat(deck).ToArray();
+                }
+                catch (Exception error) { Log.Warn($"public deck unavailable: {error.Message}"); }
+            }
             if (_searchEnabled && _analysisMode is "balanced" or "deep" && r.State == ScanState.Ask
                 && d.Kind == DecisionKind.Combat && _client.Hello?["combat_search"]?.GetValue<int>() == 1)
             {
@@ -1903,7 +1918,8 @@ public sealed class AdvisorLoop : IDisposable
             && ResolveCombatSearch(original, out int searched) && searched != original)
         {
             return ((zh ? "模型首选　" : "Model   ") + _shownLabels[original],
-                    _autoplayKey + (zh ? " 树搜索　" : " search   ") + _shownLabels[searched], -1);
+                    _autoplayKey + (_analysis?["joint"] != null ? (zh ? " 联合搜索　" : " team search   ")
+                        : (zh ? " 树搜索　" : " search   ")) + _shownLabels[searched], -1);
         }
         return ("", "", -1);
     }

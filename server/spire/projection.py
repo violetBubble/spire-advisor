@@ -5,6 +5,8 @@ trailer, or observations from the future are inputs to this module.
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 from . import schema as S
@@ -12,6 +14,17 @@ from .proto import Frame, fnv1a32, parse_frame
 from .schema import (ActionCol as A, CardCol as C, G, H, ItemZone, Kind,
                      MapNodeCol as N, MapNodeState, OptionCol as O, OptionKind,
                      SeatCol as P, Table as T, VarCol as V, Verb, Zone)
+
+
+# Public projections share most of their tables. Keep only small byte
+# strings, with a strict upper bound independent of the number of sessions.
+@lru_cache(maxsize=384)
+def _small_hash(data):
+    return fnv1a32(data)
+
+
+def _table_hash(data):
+    return _small_hash(data) if len(data) <= 2048 else fnv1a32(data)
 
 
 class Unsupported(ValueError):
@@ -145,11 +158,11 @@ class Board:
             require(len(data) == len(rows) * S.N_COLS[t] * 4)
             directory[t, 1] = len(rows)
             directory[t, 3] = len(buf)
-            directory[t, 4] = np.uint32(fnv1a32(data)).view(np.int32)
+            directory[t, 4] = np.uint32(_table_hash(data)).view(np.int32)
             buf.extend(data)
         for t, rows in self.extra.items():
             data = rows.astype('<i4', copy=False).tobytes()
-            buf.extend(np.asarray([t, *rows.shape, len(buf) + 20, fnv1a32(data)], dtype='<u4').tobytes())
+            buf.extend(np.asarray([t, *rows.shape, len(buf) + 20, _table_hash(data)], dtype='<u4').tobytes())
             buf.extend(data)
         start = header.nbytes + self.g.nbytes
         buf[start:start + directory.nbytes] = directory.tobytes()
