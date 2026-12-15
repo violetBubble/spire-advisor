@@ -4,6 +4,7 @@ auto model switching, and exact SpireNet single-frame forward."""
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib.util
 import json
 import logging
@@ -884,6 +885,23 @@ class LoadedModel:
     is_dread: bool = False
     _compiled_cache: dict[tuple[str, str], Any] = dataclasses.field(default_factory=dict, repr=False)
 
+    _overview: OrderedDict = dataclasses.field(default_factory=OrderedDict, repr=False)
+
+    def overview_value(self, frame: Frame) -> float:
+        """Only stateless, validated overview frames. Cache neither frames nor tensors."""
+        header = frame.header.copy()
+        header[list(schema_mod.HEADER_VOLATILE)] = 0
+        digest = hashlib.blake2b(header.tobytes(), digest_size=20)
+        digest.update(memoryview(frame.payload)[header.nbytes:])
+        key = str(self.device), digest.digest()
+        if key not in self._overview:
+            _, _, values, _ = self.forward_batch_with_trunk([frame], want_g=False)
+            self._overview[key] = float(values[0])
+            if len(self._overview) > 16:
+                self._overview.popitem(last=False)
+        self._overview.move_to_end(key)
+        return self._overview[key]
+
     @property
     def effective_character(self) -> str | None:
         if self.character is not None:
@@ -1487,6 +1505,7 @@ class AdvisorEngine:
         self.ux_guard = UXGuard(self.model.vocab, schema_mod, catalog=self.model.catalog)
         self.games: dict[str, GameTrackers] = {}
         self._party_models: OrderedDict[tuple, LoadedModel] = OrderedDict()
+        self._remember_model(self.model)
 
     @property
     def auto_switch_models(self) -> bool:
@@ -1864,7 +1883,7 @@ class AdvisorEngine:
                             self.reload_model(
                                 target,
                                 weights=self.model.weights,
-                                rules_mode=self.model.requested_rules_mode,
+                                rules_mode=self.model.requested_rules_mode, reuse=True,
                             )
                         except Exception as e:
                             self.last_auto_switch_error = f"{target.name}: {type(e).__name__}: {e}"
@@ -1888,7 +1907,7 @@ class AdvisorEngine:
                 self.reload_model(
                     target_res,
                     weights=self.model.weights,
-                    rules_mode=self.model.requested_rules_mode,
+                    rules_mode=self.model.requested_rules_mode, reuse=True,
                 )
             else:
                 for st in self.games.values():
@@ -2085,19 +2104,46 @@ class AdvisorEngine:
                 return loaded
             raise
 
+    def _model_key(self, path, device, weights, rules):
+        path = Path(path).resolve()
+        return path, _file_stat_sig(path), weights, rules, str(device), self.vocab_dir
+
+    def _remember_model(self, model):
+        key = self._model_key(model.ckpt_path, model.device, model.weights, model.requested_rules_mode)
+        for stale in list(self._party_models):
+            if stale[0] == key[0] and stale[1] != key[1]:
+                del self._party_models[stale]
+        self._party_models[key] = model
+        self._party_models.move_to_end(key)
+        while len(self._party_models) > 4:
+            self._party_models.popitem(last=False)
+
+    def _cached_model(self, path, device, weights, rules):
+        key = self._model_key(path, device, weights, rules)
+        cached = self._party_models.get(key)
+        if cached is not None and str(cached.device) == str(device):
+            self._party_models.move_to_end(key)
+            return cached
+        return None
+
     def reload_model(
         self,
         ckpt: str | Path,
         *,
         weights: Literal["ema", "online"] = "ema",
         rules_mode: str | None = None,
+        reuse: bool = False,
     ) -> dict[str, Any]:
         with self.lock:
             target_res, matched_id = self._resolve_allowed_ckpt(ckpt, allow_stem=False, refresh=False)
             mode = self.model.requested_rules_mode if rules_mode is None else rules_mode
-            new_model = self._load_model_with_auto_fallback(
-                target_res, weights=weights, rules_mode=mode
-            )
+            # Explicit reloads always read disk. Ordinary role changes share
+            # immutable networks across connections, never their pending actions.
+            new_model = self._cached_model(target_res, self.device, weights, mode) if reuse else None
+            if new_model is None:
+                new_model = self._load_model_with_auto_fallback(target_res, weights=weights, rules_mode=mode)
+                self._remember_model(new_model)
+            self._analysis = None
             self.model = new_model
             if self.selection_mode == "manual":
                 self.selected_model = matched_id
@@ -2189,7 +2235,7 @@ class AdvisorEngine:
             self.reload_model(
                 target_res,
                 weights=m.weights,
-                rules_mode=m.requested_rules_mode,
+                rules_mode=m.requested_rules_mode, reuse=True,
             )
             self._failed_ckpts.pop(target_res, None)
             self._failed_ckpt_sigs.pop(target_res, None)
@@ -2605,18 +2651,13 @@ class AdvisorEngine:
         current = self.model
         if path is None or path == current.ckpt_path:
             return current if (current.effective_character == character and current.is_dread == dread) else None
-        key = (path, _file_stat_sig(path), current.weights, current.requested_rules_mode, str(current.device))
-        cached = self._party_models.get(key)
+        cached = self._cached_model(path, current.device, current.weights, current.requested_rules_mode)
         if cached is None:
             cached = load_model(path, device=current.device, weights=current.weights,
                                 rules_mode=current.requested_rules_mode, vocab_dir=self.vocab_dir)
-            if cached.effective_character != character or cached.is_dread != dread:
-                return None
-            self._party_models[key] = cached
-            # All connections share one bounded cache and the same inference lock.
-            if len(self._party_models) > 4:
-                self._party_models.popitem(last=False)
-        self._party_models.move_to_end(key)
+            self._remember_model(cached)
+        if cached.effective_character != character or cached.is_dread != dread:
+            return None
         return cached
 
     def _party_frames(self, sizes, payload: bytes, kind):
@@ -2686,8 +2727,7 @@ class AdvisorEngine:
                     if (model is None or frame.vocab_hash not in model.accepted_vocab_hashes
                             or int(frame.header[schema_mod.H.N_TABLES]) not in model.allowed_n_tables):
                         continue
-                    _, _, pwin, _ = model.forward_batch_with_trunk([frame], want_g=False)
-                    scores.append(float(pwin[0]))
+                    scores.append(model.overview_value(frame))
                 except Exception as exc:
                     # A damaged auxiliary checkpoint must not interrupt the active policy or other seats.
                     log.warning("party estimate skipped %s: %s", character, exc)

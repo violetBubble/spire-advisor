@@ -2943,6 +2943,16 @@ class TestPartyWin(unittest.TestCase):
                 self.assertIs(local._get_game("local").pending_frame, pending)
                 self.assertEqual(list(local.games), ["local"])
 
+    def test_public_values_reused_across_sessions_but_not_different_floors(self):
+        e = self.engine("SILENT")
+        roles = ("SILENT", "SILENT")
+        with mock.patch.object(e.model, "forward_batch_with_trunk", return_value=([], [], [.6], None)) as score:
+            peer = e.new_session()
+            for engine, floor in [(e, 1), (peer, 1), (e, 2)]:
+                result = self.value(engine, *(self.frame(i, roles, floor=floor) for i in range(2)))
+                self.assertEqual(result["pwin"], .6)
+            self.assertEqual(score.call_count, 4)
+
     def test_missing_weights_and_same_class(self):
         engine = self.engine("IRONCLAD")
         partial = self.value(engine, self.frame(0), self.frame(1))
@@ -3498,6 +3508,32 @@ class TestAppleM1MpsCompatibilityV171(unittest.TestCase):
                             cm._id_big_tool = prev_id
 
             self.assertEqual(bad_ops, [], f"int64 scatter_reduce/index_add breaks Apple M1 MPS: {bad_ops}")
+
+    def test_shared_role_cache_reuses_auxiliary_and_primary_but_not_history(self):
+        from unittest import mock
+        vocab = Vocab.load(_REPO_DIR / "vocab" / "vocab.json")
+        catalog = Catalog.load(_REPO_DIR / "vocab" / "catalog.json", vocab)
+        with tempfile.TemporaryDirectory() as td:
+            paths = [Path(td) / f"{role}-S49-v100-ema.pt" for role in ("SILENT", "IRONCLAD")]
+            for p in paths:
+                _save_synthetic_ckpt(p, version=100, character=p.name.split("-")[0], vocab=vocab, catalog=catalog)
+            root = AdvisorEngine(paths[0], device="cpu", weights="ema", rules_mode="mask", models_dir=Path(td))
+            a, b = root.new_session(), root.new_session()
+            with mock.patch.object(infer_mod, "load_model", wraps=infer_mod.load_model) as load:
+                iron = a._party_model("IRONCLAD", False)
+                b.select_model(paths[1].name)
+                self.assertIs(b.model, iron)
+                self.assertIs(b._party_model("SILENT", False), a.model)
+                self.assertIsNot(a.games, b.games)
+                self.assertIsNot(a.ux_guard, b.ux_guard)
+                self.assertEqual(load.call_count, 1)
+                b.reload_model(paths[1], rules_mode="mask")
+                self.assertIsNot(b.model, iron)
+                self.assertIs(a._party_model("IRONCLAD", False), b.model)
+                _save_synthetic_ckpt(paths[1], version=101, character="IRONCLAD", vocab=vocab, catalog=catalog)
+                self.assertIsNot(a._party_model("IRONCLAD", False), b.model)
+                self.assertEqual(load.call_count, 3)
+                self.assertEqual(len(root._party_models), 2)
 
     def test_reload_model_auto_fallback_to_cpu_on_mps_runtime_error(self) -> None:
         from unittest import mock
