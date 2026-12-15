@@ -82,6 +82,7 @@ public sealed class Config
     [JsonPropertyName("coop_mend")] public bool CoopMend { get; set; } = false;
     [JsonPropertyName("show_coop_map_route")] public bool ShowCoopMapRoute { get; set; } = true;
     [JsonPropertyName("highlight_top_k")] public int HighlightTopK { get; set; } = 3;
+    [JsonPropertyName("advice_only")] public bool AdviceOnly { get; set; }
     [JsonPropertyName("assist_click_enabled")] public bool AssistClickEnabled { get; set; } = false;
 
     // ---- Watchable Auto-Play (ALL OFF by default; press F10 in-game to toggle) ----
@@ -289,6 +290,7 @@ public sealed class Config
         CoopMend = d.CoopMend;
         ShowCoopMapRoute = d.ShowCoopMapRoute;
         HighlightTopK = d.HighlightTopK;
+        AdviceOnly = d.AdviceOnly;
         AssistClickEnabled = d.AssistClickEnabled;
         ShowTopbarWinrate = d.ShowTopbarWinrate;
         AutoplayAutoRestart = d.AutoplayAutoRestart;

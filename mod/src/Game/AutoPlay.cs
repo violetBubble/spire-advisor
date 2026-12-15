@@ -36,6 +36,7 @@ namespace SpireAdvisor.Game;
 /// </summary>
 public sealed class AutoPlay
 {
+    private bool _adviceOnly;
     private bool _enabled;
     private RunState? _enabledCoopRun;
     private CoopTurnResume? _endedTurn;
@@ -60,11 +61,12 @@ public sealed class AutoPlay
 
     public bool Enabled
     {
-        get => RunContext.IsMultiplayerSession
+        get => !_adviceOnly && (RunContext.IsMultiplayerSession
             ? _enabledCoopRun != null && ReferenceEquals(_enabledCoopRun, ActiveCoopRun)
-            : _enabled && AutomationAllowed;
+            : _enabled && AutomationAllowed);
         set
         {
+            if (_adviceOnly) return;
             if (RunContext.IsMultiplayerSession)
             {
                 _enabledCoopRun = value ? ActiveCoopRun : null;
@@ -141,6 +143,14 @@ public sealed class AutoPlay
     /// <summary>Applies live configuration changes (e.g. from the in-game settings panel) immediately.</summary>
     public void ApplyConfig(Config cfg)
     {
+        _adviceOnly = cfg.AdviceOnly;
+        Assist.SetAdviceOnly(_adviceOnly);
+        if (_adviceOnly)
+        {
+            _enabled = false;
+            _enabledCoopRun = null;
+            ResetPending();
+        }
         bool prevAutoRestart = AutoRestart;
         AutoRestart = cfg.AutoplayAutoRestart;
         if (!prevAutoRestart && AutoRestart)
@@ -205,7 +215,7 @@ public sealed class AutoPlay
         {
             _enabledCoopRun = null;
         }
-        if (!AutomationAllowed)
+        if (_adviceOnly || !AutomationAllowed)
         {
             _enabled = false;
             _enabledCoopRun = null;

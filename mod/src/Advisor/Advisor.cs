@@ -190,7 +190,7 @@ public sealed class AdvisorLoop : IDisposable
             () => _autoPlay.Enabled,
             en =>
             {
-                if (_autoPlay.Enabled != en && AutoPlay.AutomationAllowed)
+                if (!_cfg.AdviceOnly && _autoPlay.Enabled != en && AutoPlay.AutomationAllowed)
                 {
                     _autoPlay.Enabled = en;
                     _autoPlay.ResetPending();
@@ -1027,7 +1027,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             AssistTop();
         }
-        if (ap && !_autoplayDown && AutoPlay.AutomationAllowed)
+        if (ap && !_autoplayDown && !_cfg.AdviceOnly && AutoPlay.AutomationAllowed)
         {
             _autoPlay.Enabled = !_autoPlay.Enabled;
             _autoPlay.ResetPending();
@@ -1055,7 +1055,7 @@ public sealed class AdvisorLoop : IDisposable
     /// <summary>Applies the recommended action of the current decision (only when assist_click_enabled is true).</summary>
     public bool AssistTop()
     {
-        if (RunContext.IsMultiplayerSession)
+        if (_cfg.AdviceOnly || RunContext.IsMultiplayerSession)
         {
             return false;
         }
@@ -1421,6 +1421,7 @@ public sealed class AdvisorLoop : IDisposable
 
     internal bool TryApplyChecked(Decision planned, int row, bool coop)
     {
+        if (_cfg.AdviceOnly) return false;
         LegalAction action = planned.Actions[row];
         DecisionKind kind = planned.Kind;
         int subKind = planned.SubKind;

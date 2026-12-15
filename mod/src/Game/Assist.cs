@@ -52,13 +52,22 @@ public static class Assist
 {
     public static bool Running { get; private set; }
 
+    private static bool _adviceOnly;
+    private static bool _cancelPending;
+
+    internal static void SetAdviceOnly(bool enabled)
+    {
+        _adviceOnly = enabled;
+        if (enabled && Running) _cancelPending = true;
+    }
+
     public static long Applied, Failed;
 
     public static void Apply(Decision d, int index) => TryApply(d, index);
 
     internal static bool TryApply(Decision d, int index, bool allowCoop = false)
     {
-        if (Running || index < 0 || index >= d.Actions.Count)
+        if (_adviceOnly || Running || index < 0 || index >= d.Actions.Count)
         {
             return false;
         }
@@ -75,6 +84,7 @@ public static class Assist
             }
         }
         string label = Labels.Of(d, index);
+        _cancelPending = false;
         Running = true;
         _ = Run(d.Kind, a, d.Context, label);
         return true;
@@ -95,6 +105,10 @@ public static class Assist
                 Log.Warn($"assist: could not perform {kind} {a.Verb} '{label}'");
             }
         }
+        catch (OperationCanceledException) when (_cancelPending)
+        {
+            Log.Info("assist stopped by advice-only mode");
+        }
         catch (Exception e)
         {
             Failed++;
@@ -103,6 +117,7 @@ public static class Assist
         finally
         {
             Running = false;
+            _cancelPending = false;
             DismissStuckHoverTips(releaseFocus: true);
             // Also clear one frame later in case ForceClick/transition spawned a focused tooltip on the next frame.
             if (NGame.Instance != null && GodotObject.IsInstanceValid(NGame.Instance))
@@ -164,6 +179,12 @@ public static class Assist
             // Non-fatal UI hygiene; never interrupt gameplay.
         }
         return cleared;
+    }
+
+    private static async Task ActionFrames(int n)
+    {
+        await Frames(n);
+        if (_cancelPending) throw new OperationCanceledException();
     }
 
     public static async Task Frames(int n)
@@ -405,7 +426,7 @@ public static class Assist
                         if (back != null)
                         {
                             back.ForceClick();
-                            await Frames(10);
+                            await ActionFrames(10);
                         }
                     }
                 }
@@ -554,19 +575,19 @@ public static class Assist
         if (handMode && hand?.PeekButton != null && GodotObject.IsInstanceValid(hand.PeekButton) && hand.PeekButton.IsPeeking)
         {
             hand.PeekButton.SetPeeking(false);
-            await Frames(2);
+            await ActionFrames(2);
             hand = NPlayerHand.Instance;
         }
         else if (!handMode && top is NCardGridSelectionScreen peekGrid && peekGrid._peekButton != null && GodotObject.IsInstanceValid(peekGrid._peekButton) && peekGrid._peekButton.IsPeeking)
         {
             peekGrid._peekButton.SetPeeking(false);
-            await Frames(2);
+            await ActionFrames(2);
             top = NOverlayStack.Instance?.Peek();
         }
         else if (!handMode && top is NChooseACardSelectionScreen peekChoose && peekChoose._peekButton != null && GodotObject.IsInstanceValid(peekChoose._peekButton) && peekChoose._peekButton.IsPeeking)
         {
             peekChoose._peekButton.SetPeeking(false);
-            await Frames(2);
+            await ActionFrames(2);
             top = NOverlayStack.Instance?.Peek();
         }
         switch (a.Verb)
@@ -637,7 +658,7 @@ public static class Assist
                             int maxSteps = Math.Max(8, cardGrid.GetTotalRowCount() + 4);
                             for (int step = 0; step < maxSteps; step++)
                             {
-                                await Frames(2);
+                                await ActionFrames(2);
                                 if (!GodotObject.IsInstanceValid(cardGrid))
                                 {
                                     return false;
@@ -651,7 +672,7 @@ public static class Assist
                             }
                             if (holder != null)
                             {
-                                await Frames(6);
+                                await ActionFrames(6);
                                 if (!GodotObject.IsInstanceValid(cardGrid) || !GodotObject.IsInstanceValid(holder))
                                 {
                                     return false;
@@ -708,7 +729,7 @@ public static class Assist
                         return i > 0;
                     }
                     c.ForceClick();
-                    await Frames(4);
+                    await ActionFrames(4);
                     if (NOverlayStack.Instance?.Peek() != top)
                     {
                         return true;
@@ -751,7 +772,7 @@ public static class Assist
                             return i > 0;
                         }
                         c.ForceClick();
-                        await Frames(4);
+                        await ActionFrames(4);
                         if (NOverlayStack.Instance?.Peek() != top)
                         {
                             return true;
@@ -771,7 +792,7 @@ public static class Assist
                 if (Clickable(previewCancel))
                 {
                     previewCancel!.ForceClick();
-                    await Frames(4);
+                    await ActionFrames(4);
                     if (!GodotObject.IsInstanceValid(screen) || NOverlayStack.Instance?.Peek() != top)
                     {
                         return true;
@@ -878,7 +899,7 @@ public static class Assist
                 manager.FinishTargeting(false);
                 return true;
             }
-            await Frames(1);
+            await ActionFrames(1);
         }
         return false;
     }
@@ -900,7 +921,7 @@ public static class Assist
             {
                 NBackButton? back = inv == null ? null : FindAll<NBackButton>(inv).FirstOrDefault(Clickable);
                 back?.ForceClick();
-                await Frames(10);
+                await ActionFrames(10);
             }
             if (!Clickable(proceed))
             {
@@ -915,12 +936,13 @@ public static class Assist
             if (btn != null && Clickable(btn))
             {
                 btn.ForceClick();
-                await Frames(15);
+                await ActionFrames(15);
             }
         }
         // Issue #13: wait for any in-flight NMerchantCard.DoRelicFlash() (0.4s timer from Egg/FresnelLens)
         // before PurchaseLocalEntry clears _cardEntry.CreationResult to null.
         await AsyncActivityTracker.WaitPendingShopRelicFlashesAsync(700);
+        if (_cancelPending) throw new OperationCanceledException();
         MerchantEntry entry = a.Source.ShopEntry;
         // NMerchantSlot.OnSelected: the purchase entry point of the open inventory
         // NMerchantSlot.OnSelected starts the purchase and returns; a card removal then waits for its selection screen.
@@ -949,7 +971,7 @@ public static class Assist
                 ulong deadline = Time.GetTicksMsec() + 2700;
                 while (GodotObject.IsInstanceValid(t) && !Clickable(t.ProceedButton) && Time.GetTicksMsec() < deadline)
                 {
-                    await Frames(2);
+                    await ActionFrames(2);
                 }
                 if (!GodotObject.IsInstanceValid(t) || !Clickable(t.ProceedButton))
                 {
@@ -993,7 +1015,7 @@ public static class Assist
         if (screen._peekButton != null && GodotObject.IsInstanceValid(screen._peekButton) && screen._peekButton.IsPeeking)
         {
             screen._peekButton.SetPeeking(false);
-            await Frames(2);
+            await ActionFrames(2);
             if (!GodotObject.IsInstanceValid(screen) || NOverlayStack.Instance?.Peek() != screen)
             {
                 return false;
@@ -1015,7 +1037,7 @@ public static class Assist
                 return false;
             }
             screen._previewCancelButton.ForceClick();
-            await Frames(4);
+            await ActionFrames(4);
             if (!GodotObject.IsInstanceValid(screen) || NOverlayStack.Instance?.Peek() != screen)
             {
                 return false;
@@ -1037,7 +1059,7 @@ public static class Assist
             return false;
         }
         b.Hitbox.ForceClick();
-        await Frames(6);
+        await ActionFrames(6);
         if (!GodotObject.IsInstanceValid(screen) || !Clickable(screen._previewConfirmButton))
         {
             return false;
@@ -1057,7 +1079,7 @@ public static class Assist
         if (m.CrystalSphereTool != tool)
         {
             (tool == CrystalSphereMinigame.CrystalSphereToolType.Big ? screen._bigDivinationButton : screen._smallDivinationButton).ForceClick();
-            await Frames(3);
+            await ActionFrames(3);
         }
         CrystalSphereCell cell = (CrystalSphereCell)a.Source.Object!;
         NCrystalSphereCell? node = FindAll<NCrystalSphereCell>(screen).FirstOrDefault(c => ReferenceEquals(c.Entity, cell));

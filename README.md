@@ -252,6 +252,7 @@ Most timing & behavior settings can be adjusted live in-game via **`F11`** (or t
 | `hud_scale` / `hud_x` / `hud_y` / `start_visible` / `start_detailed` / `hud_collapsed` | `1.0` / `-1` / `132` / `true` / `false` / `false` | HUD scale (`0.65–1.80`), position, and initial / collapsed mini-pill state |
 | `highlight_key` / `detail_key` / `toggle_key` / `assist_key` / `autoplay_key` / `settings_key` | `F6` / `F7` / `F8` / `F9` / `F10` / `F11` | Hotkeys (Godot `Key` names) |
 | `lookahead` | `"balanced"` | Choose `off`, `fast`, `balanced` or `deep`. |
+| `advice_only` | `false` | F11 纯建议模式保留模型建议、高亮和团队分析，锁定单人及联机 F9、F10 和自动重开。关闭后需手动重新启用自动操作。已提交的游戏动作仍由游戏结算。 |
 | `combat_search` | `false` | Experimental F10 combat search with `balanced` or `deep`. |
 | `show_coop_map_route` | `true` | Show the projected co-op map route. Toggle it under **Co-op Route** in F11 settings. |
 | `highlight_enabled` / `highlight_top_k` | `true` / `3` | On-screen UI highlight toggle & count |

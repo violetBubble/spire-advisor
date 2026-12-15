@@ -335,6 +335,20 @@ public sealed class SettingsPanel : IDisposable
         toggleFlow.AddThemeConstantOverride("v_separation", (int)(6 * _scale));
         body.AddChild(toggleFlow);
 
+        AddTogglePill(toggleFlow, zh ? "纯建议（锁定操作）" : "Advice Only (lock input)",
+            () => _cfg.AdviceOnly,
+            v =>
+            {
+                _cfg.AdviceOnly = v;
+                if (v)
+                {
+                    _cfg.AutoplayEnabled = _cfg.AssistClickEnabled = _cfg.AutoplayAutoRestart = false;
+                    _setAutoplayEnabled(false);
+                }
+                NotifyChanged(immediateSave: true);
+                RefreshFromConfig();
+            }, expand: false);
+
         AddTogglePill(toggleFlow, zh ? $"自动爬塔 ({cfg.AutoplayKey})" : $"Auto-Play ({cfg.AutoplayKey})",
             _getAutoplayEnabled,
             v => { _setAutoplayEnabled(v); Changed?.Invoke(); },
@@ -356,13 +370,13 @@ public sealed class SettingsPanel : IDisposable
             expand: false);
 
         AddTogglePill(toggleFlow, zh ? $"单步辅助 ({cfg.AssistKey})" : $"Assist ({cfg.AssistKey})",
-            () => _cfg.AssistClickEnabled,
-            v => { _cfg.AssistClickEnabled = v; NotifyChanged(immediateSave: true); },
+            () => !_cfg.AdviceOnly && _cfg.AssistClickEnabled,
+            v => { if (_cfg.AdviceOnly) return; _cfg.AssistClickEnabled = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
         AddTogglePill(toggleFlow, zh ? "结算后自动开新局" : "Auto-Restart After Run",
-            () => _cfg.AutoplayAutoRestart,
-            v => { _cfg.AutoplayAutoRestart = v; NotifyChanged(immediateSave: true); },
+            () => !_cfg.AdviceOnly && _cfg.AutoplayAutoRestart,
+            v => { if (_cfg.AdviceOnly) return; _cfg.AutoplayAutoRestart = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
         AddTogglePill(toggleFlow, zh ? "自动运行时后台保活" : "Background Keep-Alive",
