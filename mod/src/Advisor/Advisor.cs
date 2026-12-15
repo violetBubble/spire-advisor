@@ -1322,11 +1322,13 @@ public sealed class AdvisorLoop : IDisposable
             req.Header["prev_action"] = -1;
             req.Header["peek"] = true;
         }
+        string? dumpPath = null;
         if (_cfg.DumpFrames)
         {
             string dir = Path.Combine(Log.Dir, "frames", _session + "-" + episode);
             Directory.CreateDirectory(dir);
-            File.WriteAllBytes(Path.Combine(dir, $"{_serial:D5}-{d.Kind}{(r.State == ScanState.Auto ? "-auto" : "")}.bin"), frame);
+            dumpPath = Path.Combine(dir, $"{_serial:D5}-{d.Kind}{(r.State == ScanState.Auto ? "-auto" : "")}.bin");
+            File.WriteAllBytes(dumpPath, frame);
         }
         _analysis = null;
         if (d.Kind == DecisionKind.Map) _marks.SetMapRoute(null);
@@ -1346,6 +1348,11 @@ public sealed class AdvisorLoop : IDisposable
                     // Public permanent decks only. Do not change ViewSeat to
                     // observe anyone else's hand or draw/discard piles.
                     var deck = PartyDecision.EncodeOverview(_frames, d.Episode, PartyDecision.Overview(d.Episode), d.ActingSeat);
+                    if (dumpPath != null)
+                    {
+                        try { File.WriteAllBytes(Path.ChangeExtension(dumpPath, ".deck"), deck); }
+                        catch (IOException error) { Log.Warn($"public deck dump failed: {error.Message}"); }
+                    }
                     req.Header["joint_size"] = deck.Length;
                     req.Frame = req.Frame.Concat(deck).ToArray();
                 }

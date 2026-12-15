@@ -58,9 +58,23 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(r["win_delta_pp"], 50)
         self.assertEqual((r["base_only_wins"], r["search_only_wins"]), (0, 1))
 
+    def test_ascension_on_both_peers_and_pair_key(self):
+        for role, events in zip(bench.ROLES, self.logs):
+            self.save(role, dict(kind="Combat", chosen=1))
+            events[0]["ascension"] = 10
+        self.assertEqual(self.result()["status"], "setup_error")
+        def trial():
+            return bench.outcome(self.root, "TEST", "search", self.logs, "win", 2, 10)
+        row = trial()
+        self.assertEqual((row["ascension"], row["status"]), (10, "win"))
+        self.logs[1][0]["ascension"] = 0
+        self.assertEqual(trial()["status"], "setup_error")
+        self.assertEqual(bench.summary([row, dict(row, ascension=0, arm="base")])["pairs"], 0)
+        self.assertEqual(bench.summary([row, dict(row, arm="base")])["pairs"], 1)
+
     def test_solo_control_only_toggles_joint(self):
         args = Namespace(port=44100, udp=44500, speed=1, mode="deep", check=False,
-                         baseline="solo", frames=False)
+                         baseline="solo", frames=False, ascension=0)
         (self.root / str(args.udp) / "host/mods/SpireAdvisor").mkdir(parents=True)
         def settings(arm):
             folder = self.root / arm
@@ -72,5 +86,10 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(base["lookahead"], "deep")
         self.assertFalse(base["joint_combat"])
         self.assertEqual(dict(base, joint_combat=True), search)
+        args.ascension = 10
+        settings("a10")
+        save = self.root / "a10/host/CoopBench-host/default/1/modded/profile1/saves/progress.save"
+        self.assertEqual(json.loads(save.read_text())["preferred_multiplayer_ascension"], 10)
+        self.assertFalse((self.root / "base/host/CoopBench-host/default/1/modded").exists())
         args.baseline = "off"
         self.assertEqual(settings("control")["lookahead"], "off")

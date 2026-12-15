@@ -81,6 +81,12 @@ def launch(stack, args, path, seed, arm, role):
     profile.mkdir(parents=True)
     data(profile / "settings.save", dict(schema_version=8, mod_settings={"mods_enabled": True},
                                           skip_intro_logo=True, fps_limit=60))
+    if args.ascension:
+        # Only the per-trial modded profile. Leave the player's unlocks untouched.
+        saves = profile / "modded/profile1/saves"
+        saves.mkdir(parents=True)
+        data(saves / "progress.save", dict(schema_version=27,
+             max_multiplayer_ascension=args.ascension, preferred_multiplayer_ascension=args.ascension))
     search = arm == "search" or args.baseline == "solo"
     config = dict(server_host="127.0.0.1", server_port=args.port, auto_manage_server=False, scan_interval_ms=80,
                   log_decisions=True, dump_frames=args.frames, language="zh", autoplay_enabled=False,
@@ -92,7 +98,7 @@ def launch(stack, args, path, seed, arm, role):
     data(peer / "mods/SpireAdvisor/SpireAdvisor.config.json", config)
     data(out / "settings.json", config)
     env = dict(os.environ, APPDATA=str(out), SPIRE_ADVISOR_LOG_DIR=str(out / "advisor"),
-               SA_BENCH_SPEED=str(args.speed), SA_BENCH_CHECK=str(int(args.check)), SA_BENCH_ROLE=role, SA_BENCH_SEED=seed, SA_BENCH_PORT=str(args.udp),
+               SA_BENCH_ASCENSION=str(args.ascension), SA_BENCH_SPEED=str(args.speed), SA_BENCH_CHECK=str(int(args.check)), SA_BENCH_ROLE=role, SA_BENCH_SEED=seed, SA_BENCH_PORT=str(args.udp),
                SA_BENCH_LOG=str(out / "run.jsonl"))
     mode = "host_standard" if role == "host" else "join"
     return start(stack, [peer / "SlayTheSpire2.exe", "--headless", "--max-fps", "60",
@@ -141,16 +147,16 @@ def run(args, folder, seed, arm):
             if time.monotonic() - begin > args.timeout:
                 break
             time.sleep(.5)
-    result = outcome(path, seed, arm, logs, status, time.monotonic() - begin)
+    result = outcome(path, seed, arm, logs, status, time.monotonic() - begin, args.ascension)
     data(path / "result.json", result)
     print(result, flush=True)
     return result
 
 
-def outcome(path, seed, arm, logs, status, elapsed):
+def outcome(path, seed, arm, logs, status, elapsed, ascension=0):
     starts = [e for events in logs for e in events if e["stage"] == "start"]
     if (len(logs) != 2 or any(sum(e["stage"] == "start" for e in events) != 1 for events in logs)
-            or any(e.get("seed") != seed or e.get("seat") != i or e.get("ascension") != 0
+            or any(e.get("seed") != seed or e.get("seat") != i or e.get("ascension") != ascension
                    or e.get("team") != ["IRONCLAD", "SILENT"] for i, e in enumerate(starts))):
         status = "setup_error"
     actions = []
@@ -164,7 +170,7 @@ def outcome(path, seed, arm, logs, status, elapsed):
     joint = [r for r in reports if "joint" in r]
     changed = [e for e in actions if e.get("agrees") is False and
                ((e.get("lookahead") or {}).get("search") or {}).get("choice") == e["chosen"]]
-    result = dict(seed=seed, arm=arm, status=status, seconds=round(elapsed, 1),
+    result = dict(seed=seed, ascension=ascension, arm=arm, status=status, seconds=round(elapsed, 1),
                   floor=max((e.get("floor", 0) for events in logs for e in events), default=0),
                   reports=len(reports), joint_reports=len(joint), confirmed_search_changes=len(changed),
                   joint_responses=sum(bool(r["joint"].get("responses")) for r in joint),
@@ -177,7 +183,7 @@ def outcome(path, seed, arm, logs, status, elapsed):
 def summary(results):
     paired = {}
     for row in results:
-        paired.setdefault(row["seed"], {})[row["arm"]] = row
+        paired.setdefault((row["seed"], row.get("ascension", 0)), {})[row["arm"]] = row
     complete = [p for p in paired.values() if all(p.get(k, {}).get("status") in VALID for k in ("base", "search"))]
     report = dict(pairs=len(complete), excluded=len(paired) - len(complete), results=results)
     if complete:
@@ -195,6 +201,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--game", required=True, type=Path)
     ap.add_argument("--models", required=True, type=Path)
+    ap.add_argument("--ascension", type=int, choices=range(11), default=0)
     ap.add_argument("--seeds", nargs="+", default=["C00PTEST1234"])
     ap.add_argument("--port", default=47931, type=int)
     ap.add_argument("--udp", default=33791, type=int)
@@ -248,7 +255,7 @@ def main():
              *sorted((ROOT / "server").glob("*.py")), *sorted((ROOT / "server/spire").glob("*.py"))]
     data(folder / "manifest.json", dict(game=json.loads((args.game / "release_info.json").read_text()),
          code={p.relative_to(ROOT).as_posix(): digest(p) for p in files},
-         weights={p.name:digest(p) for p in args.models.glob("*.pt")}, seeds=args.seeds,
+         weights={p.name:digest(p) for p in args.models.glob("*.pt")}, seeds=args.seeds, ascension=args.ascension,
          speed=args.speed, parallel=args.parallel, baseline=args.baseline, check=args.check, mode=args.mode, timeout=args.timeout))
     with ExitStack() as stack:
         for i, lane in enumerate(lanes):

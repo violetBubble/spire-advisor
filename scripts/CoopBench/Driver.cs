@@ -71,6 +71,8 @@ public static class Driver
         try
         {
             var clock = Stopwatch.StartNew();
+            int ascension = int.Parse(Env("ASCENSION") ?? "0");
+            if (ascension is < 0 or > 10) throw new ArgumentOutOfRangeException(nameof(ascension));
             Engine.TimeScale = int.Parse(Env("SPEED") ?? "2"); // same animation speed for both arms
             var entry = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "SpireAdvisor")
                 .GetType("SpireAdvisor.Entry")!;
@@ -89,8 +91,14 @@ public static class Driver
                         SaveManager.Instance.SetFtuesEnabled(false);
                         NModalContainer.Instance?.Clear();
                         if (!Host) lobby.SetLocalCharacter(ModelDb.Character<Silent>(), false);
+                        if (Host && lobby.Ascension != ascension)
+                            lobby.SyncAscensionChange(ascension);
+                        while (lobby.Ascension != ascension && clock.Elapsed.TotalSeconds < 75)
+                            await Frame(tree);
+                        if (lobby.Ascension != ascension || lobby.MaxAscension < ascension)
+                            throw new Exception($"expected A{ascension}, lobby A{lobby.Ascension}, max A{lobby.MaxAscension}");
                         lobby.SetReady(true);
-                        Report(new { stage = "ready", seed = lobby.Seed });
+                        Report(new { stage = "ready", seed = lobby.Seed, ascension = lobby.Ascension });
                         break;
                     }
                 }
@@ -104,9 +112,9 @@ public static class Driver
             var player = LocalContext.GetMe((IPlayerCollection)state)!;
             var seat = state.GetPlayerSlotIndex(player);
             var team = state.Players.Select(p => p.Character.Id.Entry).ToArray();
-            if (state.Rng.StringSeed != Env("SEED") || state.AscensionLevel != 0 ||
+            if (state.Rng.StringSeed != Env("SEED") || state.AscensionLevel != ascension ||
                 seat != (Host ? 0 : 1) || !team.SequenceEqual(new[] {"IRONCLAD", "SILENT"}))
-                throw new Exception($"unexpected lobby {state.Rng.StringSeed} {seat} {string.Join(",", team)}");
+                throw new Exception($"unexpected lobby A{state.AscensionLevel} {state.Rng.StringSeed} {seat} {string.Join(",", team)}");
             var loop = loopField.GetValue(null)!;
             var auto = AccessTools.Field(loop.GetType(), "_autoPlay").GetValue(loop)!;
             bool Enabled() => (bool)auto.GetType().GetProperty("Enabled")!.GetValue(auto)!;
