@@ -1418,7 +1418,19 @@ public sealed class AdvisorLoop : IDisposable
         // ordinary display-only preview. Never wait for those previews.
         if (_analysis != null && _analysis["search"] == null) return true;
         if (_analysis == null || _analysis["more"]?.GetValue<bool>() == true)
-            return _clock.Elapsed.TotalMilliseconds >= _searchUntil;
+        {
+            double until = _searchUntil;
+            if (_analysis?["joint"] != null && _analysis["id"]?.GetValue<long>() == _serial)
+            {
+                // A failed branch cannot produce a unanimous comparison.
+                // Leave the remaining estimates available to F7 without blocking F10.
+                if ((string?)_analysis["search"]?["reason"] == "incomplete") return true;
+                if (_analysisMode == "balanced" && _analysis["budget_ms"] is JsonValue duration
+                    && duration.TryGetValue(out int budget))
+                    until += Math.Clamp(budget, 500, 2000) - 500;
+            }
+            return _clock.Elapsed.TotalMilliseconds >= until;
+        }
         if (_analysis["id"]?.GetValue<long>() == _serial && _analysis["more"]?.GetValue<bool>() == false
             && _analysis["search"] is JsonObject search && (string?)search["reason"] == "consistent"
             && search["original"]?.GetValue<int>() == original && search["sweeps"]?.GetValue<int>() >= 2

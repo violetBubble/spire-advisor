@@ -158,6 +158,11 @@ class Joint:
         self.auto = search and job.tree is not None
         self.rounds = job.depth_limit
         self.count = 3 if job.budget > 500 else 2
+        # Every active role needs a separate model forward. Grant the next
+        # seat its time only after seeing progress on every legal opening.
+        self.base_deadline = job.deadline
+        self.limit = min(2000, job.budget * len(self.actors))
+        self.viable = True
         self.branches = []
         self.done = False
         self.reason = "running"
@@ -339,6 +344,10 @@ class Joint:
             self.done = True
         except (ValueError, IndexError, KeyError, RuntimeError):
             self.reason, self.done = "incomplete", True
+        if not self.done and not j.expired():
+            self.viable = not any(b.unsupported for b in self.branches)
+            extra = self.limit - j.budget if self.viable else 0
+            j.deadline = self.base_deadline + extra / 1000
         if j.expired():
             self.reason, self.done = "budget", True
         return self.report()
@@ -360,6 +369,8 @@ class Joint:
         if reason == "complete" and len(groups) != self.count:
             reason = "incomplete"
         search = dict(original=j.legal[0], sweeps=len(groups), reason=reason)
+        if not self.viable and not self.done:
+            search["reason"] = "incomplete"
         if self.auto and self.done and reason == "complete" and any(b.cleared for b in valid) \
                 and not all(b.cleared for b in valid):
             # A cleared room is scored on an inventory view, while a live
@@ -386,9 +397,9 @@ class Joint:
         # teammate policy responses only and never enter the value comparison.
         replies = [dict(row=b.root, steps=list(b.replies.values())) for b in self.branches
                    if b.scenario == 0 and b.replies]
-        result = dict(j.report, joint=dict(actors=self.actors, depth_limit=self.rounds, samples=self.count,
-                                           responses=replies,
-                                           example=example, batches=self.batches, reason=reason),
+        joint = dict(actors=self.actors, depth_limit=self.rounds, samples=self.count,
+                     responses=replies, example=example, batches=self.batches, reason=reason)
+        result = dict(j.report, joint=joint, budget_ms=self.limit if self.viable else j.budget,
                       rows=rows, more=not self.done, scenarios=len(groups),
                       elapsed_ms=round((time.monotonic() - j.start) * 1000, 1))
         if self.auto:

@@ -184,6 +184,19 @@ class JointTests(unittest.TestCase):
         self.assertEqual(report["joint"]["responses"], result["joint"]["responses"])
         self.assertNotIn("choice", result["search"])
 
+    def test_extra_wait_only_when_all_roots_are_still_viable(self):
+        j = self.job()
+        before = j.job.deadline
+        first = j.step()
+        self.assertEqual(first["budget_ms"], 1000)
+        self.assertAlmostEqual(j.job.deadline, before + .5)
+        j.branches[0].unsupported = True
+        second = j.step()
+        self.assertEqual(second["search"]["reason"], "incomplete")
+        self.assertEqual(second["budget_ms"], 500)
+        self.assertEqual(j.job.deadline, before)
+        self.assertNotIn("choice", self.finish(j)["search"])
+
     def test_protocol_keeps_raw_actions_and_cancels_on_new_input(self):
         e = _build_tiny_engine(vocab=self.t.vocab, catalog=self.t.catalog, calc=True, forecast=True)
         e.model.character = "SILENT"
