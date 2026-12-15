@@ -146,6 +146,13 @@ internal static class PartyDecision
         if (party["assignments"] is JsonArray rows)
         {
             var lines = new List<string>();
+            if (party["team_value"] is JsonValue v && party["preference_value"] is JsonValue original)
+            {
+                lines.Add(zh ? $"比较 {party["plans"]} 种分配 · 按偏好 {original.GetValue<double>():P2} → 按估值 {v.GetValue<double>():P2}"
+                             : $"{party["plans"]} allocations · policy {original.GetValue<double>():P2} → value {v.GetValue<double>():P2}");
+                lines.Add(zh ? "同层库存估值，未结算额外触发" : "Same-floor inventory estimate, excludes extra triggers");
+            }
+            else lines.Add(zh ? "无法完整估值，按全队偏好分配" : "Incomplete estimates · using policy preferences");
             var locked = party["locked"] as JsonArray;
             for (int i = 0; i < rows.Count; i++)
             {
@@ -173,6 +180,9 @@ internal static class PartyDecision
         if (party["mean"] is JsonValue score)
             return zh ? $"团队路线 · {party["covered"]} 席平均偏好 {score.GetValue<double>():P1}"
                 : $"Team route · {party["covered"]} seats · mean preference {score.GetValue<double>():P1}";
+        if (party["team_value"] is JsonValue team)
+            return zh ? $"分配后团队估值 {team.GetValue<double>():P2} · 列表为个人选择率"
+                      : $"Team estimate {team.GetValue<double>():P2} · list shows personal picks";
         if (party["assignments"] is JsonArray)
             return zh ? "列表百分比为个人选择率 · 分配已考虑队友投票" : "Personal probabilities · Allocation respects votes";
         return "";

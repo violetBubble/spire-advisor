@@ -149,6 +149,42 @@ class TeamMenus(unittest.TestCase):
         self.assertEqual(updated["locked"], [False, True])
         self.assertEqual([a["row"] for a in policy], [1, 2, 0])
 
+    def test_chest_value_compares_whole_inventories_and_falls_back_atomically(self):
+        frames = [self.frame(i, Kind.TREASURE, reverse=bool(i)) for i in range(2)]
+        models = [self.model([.9, .1]), self.model([.9, .1])]
+        def scoring(model, seat):
+            policy = model.forward_batch_with_trunk
+            def score(batch, **kw):
+                if not kw.get("strict_values"):
+                    return policy(batch, **kw)
+                scores = []
+                for f in batch:
+                    self.assertEqual(f.kind, Kind.MAP)
+                    self.assertEqual(f.gvals[G.ACTING_SEAT], seat)
+                    self.assertFalse(len(f.table(T.OPTIONS)))
+                    relics = f.table(T.RELICS)
+                    self.assertEqual(relics[:, 0].tolist(), [0, 1])
+                    self.assertTrue((relics[:, 1] == S.ItemZone.OWNED).all())
+                    scores.append((.8 if seat else .6) if relics[0, 3] == 4 else .4)
+                return [], [], scores, None
+            return score
+        for i, m in enumerate(models):
+            m.forward_batch_with_trunk = scoring(m, i)
+        for f in frames:
+            pick = recommend(f, self.policy, frames, models)
+            self.assertEqual(pick["preferred_slots"], [0, 1])
+            self.assertEqual(pick["slots"], [1, 0])
+            self.assertAlmostEqual(pick["team_value"], .7)
+            self.assertEqual(pick["plans"], 2)
+        locked = recommend(self.frame(0, Kind.TREASURE, reserved=1), self.policy, frames, models)
+        self.assertEqual(locked["slots"], [0, 1])
+        self.assertEqual(locked["plans"], 1)
+        models[1] = self.model([.9, .1])
+        fallback = recommend(frames[0], self.policy, frames, models)
+        self.assertEqual(fallback["basis"], "preference")
+        self.assertEqual(fallback["slots"], [0, 1])
+        self.assertTrue((frames[0].table(T.RELICS)[:, 1] == S.ItemZone.OFFER).all())
+
     def test_unrelated_potion_veto_does_not_block_the_team(self):
         frames = [self.frame(i) for i in range(2)]
         models = [self.model([.4, .6]), self.model([.3, .7])]

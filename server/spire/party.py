@@ -71,6 +71,50 @@ def eligible(reply):
             and not status.get("removal_rule") and status.get("rule_row") in (None, -1))
 
 
+def _treasure_values(frames, models, keys, fixed, preferred):
+    """Compare whole inventories. A partial batch must never decide the winner."""
+    taken = {x for x in fixed if x is not None}
+    free = [i for i, x in enumerate(fixed) if x is None]
+    require(len(taken) + len(free) == len(fixed))  # disputed votes have no known owner
+    plans = [preferred]
+    for cols in permutations([j for j in range(len(keys)) if j not in taken], len(free)):
+        plan = fixed.copy()
+        for i, j in zip(free, cols):
+            plan[i] = j
+        if plan != preferred:
+            plans.append(plan)
+    votes = []
+    start = time.monotonic()
+    for frame, model in zip(frames, models):
+        rows = options(frame)
+        refs = [int(frame.table(T.OPTIONS)[frame.actions[rows[k], A.SRC_ROW], O.REF_ROW]) for k in keys]
+        require(len(set(refs)) == len(keys))
+        scores = []
+        for offset in range(0, len(plans), 24):
+            # A normal 2-4 player chest has at most 24 permutations. Bound
+            # custom encounters with many more offers without cherry-picking.
+            if offset or len(plans) > 24:
+                require(time.monotonic() - start < 1.5)
+            batch = []
+            for plan in plans[offset:offset + 24]:
+                board = Macro(frame, model.vocab)
+                for owner, col in enumerate(plan):
+                    board.acquire(T.RELICS, refs[col], owner=owner)
+                    board.g[G.SEAT_SCREEN0 + owner] = Kind.MAP
+                batch.append(board.inventory())
+            _, _, values, _ = model.forward_batch_with_trunk(batch, want_g=False, strict_values=True)
+            values = np.asarray(values, dtype=np.float64)
+            require(values.shape == (len(batch),) and np.isfinite(values).all()
+                    and ((0 <= values) & (values <= 1)).all())
+            scores.extend(values)
+        votes.append(scores)
+    means = np.mean(votes, axis=0)
+    best = int(means.argmax())  # preferred is first for exact ties
+    return plans[best], dict(basis="value", plans=len(plans), team_value=float(means[best]),
+                             preference_value=float(means[0]), seat_values=[float(v[best]) for v in votes],
+                             preferred_slots=[keys[j][0] for j in preferred])
+
+
 def recommend(local, actions, frames, models):
     require(public(local) and len(frames) == len(models) == local.n_seats)
     seat = int(local.gvals[G.ACTING_SEAT])
@@ -103,8 +147,14 @@ def recommend(local, actions, frames, models):
                     require(fixed[i] is None and i != seat)
                     fixed[i] = j
         plan = allocation(matrix, fixed)
+        review = dict(basis="preference")
+        try:
+            plan, review = _treasure_values(frames, models, keys, fixed, plan)
+        except (ValueError, KeyError, IndexError, RuntimeError, FloatingPointError):
+            # Missing or incompatible value heads still permit a policy match.
+            pass
         col = plan[seat]
-        details = dict(kind="treasure", assignments=[rows[keys[j]] for j in plan],
+        details = dict(kind="treasure", **review, assignments=[rows[keys[j]] for j in plan],
                        slots=[keys[j][0] for j in plan], locked=[j is not None for j in fixed])
     return dict(details, covered=len(frames), row=rows[keys[col]], original=actions[0]["row"],
                 support=matrix[:, col].tolist())

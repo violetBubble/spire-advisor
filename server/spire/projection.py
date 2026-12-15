@@ -164,7 +164,9 @@ def action(verb, seat, table=-1, row=-1, target=-1):
 class Macro(Board):
     """Compare public inventories on the same map, with no imagined future rewards."""
 
-    def acquire(self, table, index):
+    def acquire(self, table, index, *, owner=None):
+        owner = self.seat if owner is None else owner
+        require(owner == self.seat or (table == T.RELICS and 0 <= owner < self.src.n_seats))
         item = at(self.tables[table], index)
         if table == T.CARDS:
             require(item[C.ZONE] in (Zone.OFFER, Zone.PREVIEW, Zone.CHOICE))
@@ -173,12 +175,12 @@ class Macro(Board):
             self.me[P.DECK_COUNT] += 1
             return
         require(table in (T.RELICS, T.POTIONS) and item[1] == ItemZone.OFFER and item[3] > 1)
-        taken = {x[2] for x in self.tables[table] if x[0] == self.seat and x[1] == ItemZone.OWNED}
+        taken = {x[2] for x in self.tables[table] if x[0] == owner and x[1] == ItemZone.OWNED}
         slot = next(i for i in range(len(taken) + 1) if i not in taken)
         if table == T.POTIONS:
             require(slot < self.me[P.POTION_SLOTS])
             item[S.PotionCol.FLAGS] = S.PotionFlag.DISCARDABLE
-        item[:3] = self.seat, ItemZone.OWNED, slot
+        item[:3] = owner, ItemZone.OWNED, slot
 
     def choose(self, choice):
         require(choice[C.ZONE] == Zone.CHOICE and choice[C.SEAT] == self.seat)
@@ -349,6 +351,10 @@ class Macro(Board):
             p[1] = ItemZone.OFFER
         else:
             require(verb in (Verb.SKIP, Verb.PROCEED, Verb.CANCEL))
+        return self.inventory()
+
+    def inventory(self):
+        seat = self.seat
         self.cards[:] = [x for x in self.cards if x[C.ZONE] == Zone.DECK]
         for table in (T.RELICS, T.POTIONS):
             self.tables[table] = sorted((r for r in self.tables[table] if r[1] == ItemZone.OWNED),
