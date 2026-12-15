@@ -26,7 +26,7 @@
 
 ## Model lookahead / 模型分支推演
 
-**v1.9.0-coop.11** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
+**v1.9.0-coop.12** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
 
 | F11 模式 | 战斗预算 | 局外预算 | 战斗最多连续决策 / 抽样组 |
 |---|---:|---:|---:|
@@ -58,9 +58,9 @@
 
 ## Co-op Advisor / 联机顾问
 
-The co-op build **v1.9.0-coop.11** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
+The co-op build **v1.9.0-coop.12** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
 
-联机版 **v1.9.0-coop.11** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
+联机版 **v1.9.0-coop.12** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
 
 - **Team win** averages one estimate per supported seat on a shared view of the map, decks, relics, HP, potions and gold. Each role uses its matching checkpoint. Current hands, private choices and tactical combat state are excluded. This is a run-level estimate with no co-op calibration. Spectators keep receiving estimates while a teammate is alive. Death and revival trigger a fresh evaluation. The last model mean stays visible while the new request is pending. The local character model still chooses actions.
 - **团队胜率**按席位等权平均。每个席位由对应角色的模型根据公开地图、牌组、遗物、血量、药水和金币估算。重复角色也分席位计算。这里估的是整局通关前景，不计手牌、私人选项和本回合攻防，尚未用联机样本校准。出牌仍由本机角色模型负责。

@@ -1,5 +1,6 @@
 """Run paired, fixed-seed STS2 games using isolated Windows clients and real F10 actions."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
@@ -33,8 +34,8 @@ def records(path):
                 continue
 
 
-def prepare(game, role):
-    peer = WORK / role
+def prepare(game, role, udp):
+    peer = WORK / str(udp) / role
     peer.mkdir(parents=True, exist_ok=True)
     # Never run inside the Steam installation, link saves, or load its other mods.
     for source in [*game.glob("*.dll"), game / "SlayTheSpire2.exe", game / "SlayTheSpire2.pck",
@@ -74,7 +75,7 @@ def start(stack, args, cwd, log, env):
 
 
 def launch(stack, args, path, seed, arm, role):
-    peer = WORK / role
+    peer = WORK / str(args.udp) / role
     out = path / role
     profile = out / f"CoopBench-{role}/default/1"
     profile.mkdir(parents=True)
@@ -90,7 +91,7 @@ def launch(stack, args, path, seed, arm, role):
     data(peer / "mods/SpireAdvisor/SpireAdvisor.config.json", config)
     data(out / "settings.json", config)
     env = dict(os.environ, APPDATA=str(out), SPIRE_ADVISOR_LOG_DIR=str(out / "advisor"),
-               SA_BENCH_ROLE=role, SA_BENCH_SEED=seed, SA_BENCH_PORT=str(args.udp),
+               SA_BENCH_SPEED=str(args.speed), SA_BENCH_CHECK=str(int(args.check)), SA_BENCH_ROLE=role, SA_BENCH_SEED=seed, SA_BENCH_PORT=str(args.udp),
                SA_BENCH_LOG=str(out / "run.jsonl"))
     mode = "host_standard" if role == "host" else "join"
     return start(stack, [peer / "SlayTheSpire2.exe", "--headless", "--max-fps", "60",
@@ -122,6 +123,12 @@ def run(args, folder, seed, arm):
             if any(e["stage"] == "error" for events in logs for e in events):
                 status = "driver_error"
                 break
+            if args.check and all(any(e["stage"] == "input_lock" for e in lines) for lines in logs):
+                if (all(any(e["stage"] == "joint" for e in lines) for lines in logs)
+                        and any(e["stage"] == "joint" and e["sample"]["reason"] == "complete"
+                                for lines in logs for e in lines)):
+                    status = "verified"
+                    break
             if all(events and events[-1]["stage"] == "end" for events in logs):
                 left, right = [events[-1] for events in logs]
                 status = left["status"] if (left["status"], left["floor"]) == (
@@ -142,9 +149,8 @@ def run(args, folder, seed, arm):
         status = "no_actions"
     reports = [e["lookahead"] for e in actions if e.get("lookahead")]
     joint = [r for r in reports if "joint" in r]
-    changed = [
-                   e for e in actions if ((e.get("lookahead") or {}).get("search") or {}).get("choice") == e["chosen"]
-                   and e.get("agrees") is False]
+    changed = [e for e in actions if e.get("agrees") is False and
+               ((e.get("lookahead") or {}).get("search") or {}).get("choice") == e["chosen"]]
     result = dict(seed=seed, arm=arm, status=status, seconds=round(time.monotonic() - begin, 1),
                   floor=max((e.get("floor", 0) for events in logs for e in events), default=0),
                   reports=len(reports), joint_reports=len(joint), confirmed_search_changes=len(changed),
@@ -179,52 +185,86 @@ def main():
     ap.add_argument("--seeds", nargs="+", default=["C00PTEST1234"])
     ap.add_argument("--port", default=47931, type=int)
     ap.add_argument("--udp", default=33791, type=int)
-    ap.add_argument("--timeout", default=2400, type=int)
+    ap.add_argument("--timeout", default=5400, type=int)
+    ap.add_argument("--speed", type=int, choices=range(1, 9), default=2,
+                    help="Godot time scale in both isolated games (default 2)")
+    ap.add_argument("--parallel", action="store_true", help="four clients, two servers, uses adjacent ports")
     ap.add_argument("--frames", action="store_true")
+    ap.add_argument("--check", action="store_true", help="only test input locks and live co-op projections")
     ap.add_argument("--mode", choices=("balanced", "deep"), default="balanced")
     args = ap.parse_args()
-    if sys.platform != "win32" or not all(re.fullmatch("[A-Z0-9]{1,12}", s) for s in args.seeds):
+    if sys.platform != "win32" or not all(re.fullmatch("[A-Z0-9]{1,12}", s)
+                                          and not re.fullmatch("NUL|CON|PRN|AUX|(?:COM|LPT)[1-9]", s)
+                                          for s in args.seeds):
         ap.error("requires Windows and 1-12 uppercase letters or digits per seed")
     args.seeds = [s.replace("O", "0") for s in args.seeds]
     if len(set(args.seeds)) != len(args.seeds):
         ap.error("duplicate seeds")
     args.models = args.models.resolve()
+    if not all(1024 <= port <= 65535 for port in (args.port, args.udp)):
+        ap.error("use TCP and UDP ports from 1024 to 65535")
     if args.timeout <= 0:
         ap.error("positive timeout required")
-    folder = WORK / datetime.now().strftime("%Y%m%d-%H%M%S")
+    if args.check and args.parallel:
+        ap.error("--check runs a single pair of clients")
+    if args.parallel and max(args.port, args.udp) == 65535:
+        ap.error("parallel comparison also requires the next ports")
+    folder = WORK / str(args.udp) / datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True)
     print(folder, flush=True)
-    for port, kind in [(args.port, socket.SOCK_STREAM), (args.udp, socket.SOCK_DGRAM)]:
-        with socket.socket(socket.AF_INET, kind) as probe:
-            probe.bind(("0.0.0.0", port))
-    for role in ROLES:
-        prepare(args.game.resolve(), role)
+    lanes = [args]
+    if args.parallel:
+        lanes.append(argparse.Namespace(**dict(vars(args), port=args.port + 1, udp=args.udp + 1)))
+    for lane in lanes:
+        for port, kind in [(lane.port, socket.SOCK_STREAM), (lane.udp, socket.SOCK_DGRAM)]:
+            with socket.socket(socket.AF_INET, kind) as probe:
+                probe.bind(("0.0.0.0", port))
+        for role in ROLES:
+            prepare(args.game.resolve(), role, lane.udp)
+
     def digest(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    files = [ROOT / "mod/bin/Release/net9.0/SpireAdvisor.dll",
+             ROOT / "scripts/CoopBench/bin/Release/net9.0/CoopBench.dll",
+             *sorted((ROOT / "server").glob("*.py")), *sorted((ROOT / "server/spire").glob("*.py"))]
     data(folder / "manifest.json", dict(game=json.loads((args.game / "release_info.json").read_text()),
-         mod=digest(ROOT / "mod/bin/Release/net9.0/SpireAdvisor.dll"),
-         weights={p.name:digest(p) for p in args.models.glob("*.pt")}, seeds=args.seeds, mode=args.mode))
+         code={p.relative_to(ROOT).as_posix(): digest(p) for p in files},
+         weights={p.name:digest(p) for p in args.models.glob("*.pt")}, seeds=args.seeds,
+         speed=args.speed, parallel=args.parallel, mode=args.mode, timeout=args.timeout))
     with ExitStack() as stack:
-        server = start(stack, [sys.executable, "-B", "server/advisor_server.py", "--device", "cpu",
-                                "--models-dir", args.models, "--port", str(args.port), "--log", folder / "server.log"],
-                       ROOT, folder / "server-out.log", dict(os.environ, OMP_NUM_THREADS="2", MKL_NUM_THREADS="2"))
-        for _ in range(180):
-            if server.poll() is not None:
-                raise RuntimeError("server failed, see " + str(folder / "server-out.log"))
-            if (folder / "server.log").exists() and "READY listening" in (folder / "server.log").read_text(errors="replace"):
-                break
-            time.sleep(.5)
-        else:
-            raise TimeoutError("inference service did not start")
+        for i, lane in enumerate(lanes):
+            start_server(stack, lane, folder, str(i))
+        if args.check:
+            trial = run(args, folder, args.seeds[0], "search")
+            sys.exit(0 if trial["status"] == "verified" else 2)
         results = []
-        for i, seed in enumerate(args.seeds):
-            for arm in (("base", "search") if i % 2 == 0 else ("search", "base")):
-                results.append(run(args, folder, seed, arm))
-                data(folder / "summary.json", summary(results))
-                if results[-1]["status"] == "setup_error":
+        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+            for i, seed in enumerate(args.seeds):
+                order = ("base", "search") if i % 2 == 0 else ("search", "base")
+                pending = [pool.submit(run, lanes[k % len(lanes)], folder, seed, arm)
+                           for k, arm in enumerate(order)]
+                for future in as_completed(pending):
+                    results.append(future.result())
+                    data(folder / "summary.json", summary(results))
+                if any(r["status"] == "setup_error" for r in results):
                     raise RuntimeError("client setup failed, see run.jsonl and game.log")
         if summary(results)["excluded"]:
             sys.exit(2)
+
+
+def start_server(stack, args, folder, tag):
+    log = folder / f"server-{tag}.log"
+    server = start(stack, [sys.executable, "-B", "server/advisor_server.py", "--device", "cpu",
+                            "--models-dir", args.models, "--port", str(args.port), "--log", log],
+                   ROOT, folder / f"server-{tag}-out.log", dict(os.environ, OMP_NUM_THREADS="2", MKL_NUM_THREADS="2"))
+    for _ in range(180):
+        if server.poll() is not None:
+            raise RuntimeError("server failed, see " + str(log))
+        if log.exists() and "READY listening" in log.read_text(errors="replace"):
+            return
+        time.sleep(.5)
+    raise TimeoutError("inference service did not start")
 
 
 if __name__ == "__main__":

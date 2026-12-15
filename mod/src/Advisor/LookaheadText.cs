@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
+using MegaCrit.Sts2.Core.Models;
+using SpireAdvisor.Decisions;
 
 namespace SpireAdvisor.Advisor;
 
@@ -54,7 +56,26 @@ internal static class LookaheadText
 
     private static string Percent(JsonNode value) => ((double)value * 100).ToString("0.0") + "%";
 
-    public static (string, string) Format(JsonObject report, IReadOnlyList<string> labels, bool zh)
+    private static string JointStep(JsonObject step, IReadOnlyList<string> cards, bool zh)
+    {
+        string actor = $"P{(int)step["seat"]! + 1} ";
+        if ((int?)step["card"] is int id && id >= 2 && id < cards.Count)
+        {
+            string entry = cards[id];
+            var card = ModelDb.GetByIdOrNull<CardModel>(new ModelId("CARD", entry));
+            return actor + (card == null ? entry : Labels.Card(card));
+        }
+        return actor + ((string?)step["verb"] switch
+        {
+            "END_TURN" => zh ? "结束" : "pass",
+            "SELECT_CARD" => zh ? "选牌" : "select",
+            "DISCARD_POTION" => zh ? "弃药" : "discard potion",
+            _ => zh ? "药水" : "potion",
+        });
+    }
+
+    public static (string, string) Format(JsonObject report, IReadOnlyList<string> labels, bool zh,
+                                          IReadOnlyList<string> cards)
     {
         var rows = (JsonArray)report["rows"]!;
         int legal = (int)report["legal"]!;
@@ -100,15 +121,8 @@ internal static class LookaheadText
         lines.Add($"{basis} · {report["elapsed_ms"]} ms");
         if (joint?["example"] is JsonArray { Count: > 0 } example)
         {
-            var steps = example.OfType<JsonObject>().Take(8).Select(step =>
-                $"P{(int)step["seat"]! + 1}" + ((string?)step["verb"] switch
-                {
-                    "END_TURN" => zh ? "结束" : " pass",
-                    "PLAY_CARD" => zh ? "出牌" : " play",
-                    "SELECT_CARD" => zh ? "选牌" : " select",
-                    _ => zh ? "药水" : " potion"
-                }));
-            lines.Add((zh ? "假设顺序 " : "Example ") + string.Join(" → ", steps));
+            var steps = example.OfType<JsonObject>().Take(5).Select(s => JointStep(s, cards, zh));
+            lines.Add((zh ? "假设顺序 " : "Example ") + string.Join(" → ", steps) + (example.Count > 5 ? " …" : ""));
         }
         if (report["compared"] is JsonValue compared)
             lines.Add(zh ? $"相同假设下比较 {compared} 项，平局不计领先" : $"Comparing {compared} options, ties excluded");

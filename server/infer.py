@@ -1049,7 +1049,10 @@ class LoadedModel:
                     out = compiled(dev_batch, flags=flags)
                     g_t = out.get("trunk_g") if want_g else None
                 else:
-                    out = self.net(dev_batch)
+                    # Use the upstream model's exact batch dispatch (skip
+                    # Crystal/minigame heads on batches that cannot use them).
+                    flags = batch_fast_flags_from_encoded(enc, 0, len(sub_frames), self.tok.layout)
+                    out = self.net(dev_batch, flags=flags)
                     g_t = captured_g[0] if want_g else None
         finally:
             if hook_handle is not None:

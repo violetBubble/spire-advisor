@@ -2943,6 +2943,16 @@ class TestPartyWin(unittest.TestCase):
                 self.assertIs(local._get_game("local").pending_frame, pending)
                 self.assertEqual(list(local.games), ["local"])
 
+    def test_overview_fast_flags_match_full_network(self):
+        from spire.model import FULL_FAST_FLAGS
+        e = self.engine("SILENT")
+        frames = [parse_frame(self.frame(i)) for i in (0, 1)]
+        output = e.model.forward_batch_with_trunk(frames)
+        with mock.patch("infer.batch_fast_flags_from_encoded", return_value=FULL_FAST_FLAGS):
+            baseline = e.model.forward_batch_with_trunk(frames)
+        for actual, expected in zip(output, baseline):
+            np.testing.assert_array_equal(actual, expected)
+
     def test_public_values_reused_across_sessions_but_not_different_floors(self):
         e = self.engine("SILENT")
         roles = ("SILENT", "SILENT")

@@ -2063,7 +2063,7 @@ public sealed class AdvisorLoop : IDisposable
         string summary = "";
         if (_analysis != null && _shownSerial == _serial && _analysisMode != "off")
         {
-            (summary, string detail) = LookaheadText.Format(_analysis, _shownLabels, Labels.Chinese);
+            (summary, string detail) = LookaheadText.Format(_analysis, _shownLabels, Labels.Chinese, _frames.Vocab["card"].Entries);
             if (detail.Length > 0) footer = detail + "\n" + footer;
         }
         if (reply["party"] is JsonObject party)

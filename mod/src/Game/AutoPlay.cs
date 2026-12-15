@@ -745,10 +745,10 @@ public sealed class AutoPlay
         return true;
     }
 
-    private static async Task<bool> WaitUntil(Func<bool> cond, double timeoutSeconds)
+    private async Task<bool> WaitUntil(Func<bool> cond, double timeoutSeconds)
     {
         double deadline = Time.GetTicksMsec() / 1000.0 + timeoutSeconds;
-        while (!cond())
+        while (Enabled && AutoRestart && !cond())
         {
             if (Time.GetTicksMsec() / 1000.0 > deadline)
             {
@@ -756,7 +756,7 @@ public sealed class AutoPlay
             }
             await Assist.Frames(2);
         }
-        return true;
+        return Enabled && AutoRestart;
     }
 
     private async Task WaitMsResponsive(int totalMs)
@@ -1046,7 +1046,7 @@ public sealed class AutoPlay
         }
 
         await Assist.Frames(6);
-        if (!GodotObject.IsInstanceValid(screen))
+        if (!Enabled || !AutoRestart || !GodotObject.IsInstanceValid(screen))
         {
             return false;
         }
@@ -1055,6 +1055,7 @@ public sealed class AutoPlay
         {
             await WaitUntil(() => !Enabled || !AutoRestart || NModalContainer.Instance?.OpenModal is not NFtue || Assist.TryDismissFtueModal(), 5);
             await Assist.Frames(4);
+            if (!Enabled || !AutoRestart) return false;
         }
         if (!Enabled || !AutoRestart || !GodotObject.IsInstanceValid(screen))
         {
@@ -1076,7 +1077,7 @@ public sealed class AutoPlay
             }
         }
         await Assist.Frames(8);
-        if (!GodotObject.IsInstanceValid(screen))
+        if (!Enabled || !AutoRestart || !GodotObject.IsInstanceValid(screen))
         {
             return false;
         }
@@ -1216,7 +1217,7 @@ public sealed class AutoPlay
         }
 
         await Assist.Frames(6);
-        if (!GodotObject.IsInstanceValid(screen))
+        if (!Enabled || !AutoRestart || !GodotObject.IsInstanceValid(screen))
         {
             return false;
         }
@@ -1230,6 +1231,7 @@ public sealed class AutoPlay
         {
             await WaitUntil(() => !Enabled || !AutoRestart || NModalContainer.Instance?.OpenModal is not NFtue || Assist.TryDismissFtueModal(), 5);
             await Assist.Frames(4);
+            if (!Enabled || !AutoRestart) return false;
         }
         if (!Enabled || !AutoRestart || !GodotObject.IsInstanceValid(screen))
         {
@@ -1245,7 +1247,7 @@ public sealed class AutoPlay
             return false;
         }
         await Assist.Frames(6);
-        if (!GodotObject.IsInstanceValid(screen))
+        if (!Enabled || !AutoRestart || !GodotObject.IsInstanceValid(screen))
         {
             return false;
         }
@@ -1287,7 +1289,7 @@ public sealed class AutoPlay
                     pick?.Select();
                 }
                 await Assist.Frames(4);
-                if (!GodotObject.IsInstanceValid(screen))
+                if (!Enabled || !AutoRestart || !GodotObject.IsInstanceValid(screen))
                 {
                     return false;
                 }
@@ -1323,7 +1325,7 @@ public sealed class AutoPlay
                 charButtons.FirstOrDefault(b => !b.IsLocked && b.Visible)?.Select();
             }
             await Assist.Frames(4);
-            if (!GodotObject.IsInstanceValid(screen))
+            if (!Enabled || !AutoRestart || !GodotObject.IsInstanceValid(screen))
             {
                 return false;
             }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
@@ -45,13 +46,32 @@ public static class Driver
         Callable.From(Run).CallDeferred();
     }
 
+    static async Task KeyPress(SceneTree tree, Key key)
+    {
+        foreach (var pressed in new[] { true, false })
+        {
+            Input.ParseInputEvent(new InputEventKey { Keycode = key, PhysicalKeycode = key, Pressed = pressed });
+            await Frame(tree);
+            await Frame(tree);
+        }
+    }
+
+    static IEnumerable<Node> Children(Node parent)
+    {
+        foreach (var n in parent.GetChildren())
+        {
+            yield return n;
+            foreach (var child in Children(n)) yield return child;
+        }
+    }
+
     static async void Run()
     {
         var tree = (SceneTree)Engine.GetMainLoop();
         try
         {
             var clock = Stopwatch.StartNew();
-            Engine.TimeScale = 2.0; // same animation speed for both arms
+            Engine.TimeScale = int.Parse(Env("SPEED") ?? "2"); // same animation speed for both arms
             var entry = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "SpireAdvisor")
                 .GetType("SpireAdvisor.Entry")!;
             var loopField = entry.GetField("Loop")!;
@@ -91,17 +111,45 @@ public static class Driver
             var auto = AccessTools.Field(loop.GetType(), "_autoPlay").GetValue(loop)!;
             bool Enabled() => (bool)auto.GetType().GetProperty("Enabled")!.GetValue(auto)!;
             if (Enabled()) throw new Exception("unexpected autoplay at boot");
-            foreach (var pressed in new[] {true, false})
+            bool check = Env("CHECK") == "1";
+            if (check)
             {
-                Input.ParseInputEvent(new InputEventKey { Keycode = Key.F10, PhysicalKeycode = Key.F10, Pressed = pressed });
-                await Frame(tree);
-                await Frame(tree);
+                await KeyPress(tree, Key.F11);
+                var settings = AccessTools.Field(loop.GetType(), "_settings").GetValue(loop)!;
+                var panel = (Node)AccessTools.Field(settings.GetType(), "_panel").GetValue(settings)!;
+                Button Toggle(string label) => Children(panel).OfType<Button>().Single(b => b.Text.StartsWith(label));
+                var advice = Toggle("纯建议");
+                var joint = Toggle("联机联合推演");
+                if (!joint.Text.Contains("● 开")) throw new Exception("joint setting not active");
+                Toggle("自动爬塔 (").EmitSignal(Button.SignalName.Pressed);
+                if (!Enabled()) throw new Exception("settings failed to start autoplay");
+                advice.EmitSignal(Button.SignalName.Pressed);
+                if (Enabled()) throw new Exception("advice lock failed to stop active F10");
+                Toggle("自动爬塔 (").EmitSignal(Button.SignalName.Pressed);
+                if (Enabled()) throw new Exception("autoplay bypassed settings lock");
+                await KeyPress(tree, Key.F11);
+                await KeyPress(tree, Key.F10);
+                if (Enabled()) throw new Exception("F10 bypassed advice lock");
+                await KeyPress(tree, Key.F11);
+                advice.EmitSignal(Button.SignalName.Pressed);
+                if (Enabled()) throw new Exception("unexpected restart on unlock");
+                await KeyPress(tree, Key.F11);
+                Report(new { stage = "input_lock", ok = true });
             }
+            await KeyPress(tree, Key.F10);
             if (!Enabled()) throw new Exception("F10 did not engage");
             Report(new { stage = "start", seat, team, seed = state.Rng.StringSeed, ascension = state.AscensionLevel });
             double next = 0;
+            string? lastReport = null;
+            var analysis = AccessTools.Field(loop.GetType(), "_analysis");
             while (rm.IsInProgress && !rm.HasRunEnded)
             {
+                if (check && analysis.GetValue(loop) is JsonObject report && report["joint"] is JsonObject plan
+                    && (bool?)report["more"] == false && report["id"]?.ToString() != lastReport)
+                {
+                    lastReport = report["id"]?.ToString();
+                    Report(new { stage = "joint", floor = state.TotalFloor, sample = plan, time = report["elapsed_ms"] });
+                }
                 if (clock.Elapsed.TotalSeconds >= next)
                 {
                     var round = CombatManager.Instance.DebugOnlyGetState()?.RoundNumber;
