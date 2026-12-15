@@ -1,0 +1,121 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Connection;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.Screens;
+using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+using Environment = System.Environment;
+
+// A test-only mod. Never included in the player package. The seed is supplied
+// to the lobby and verified here only, never forwarded to the policy.
+[ModInitializer(nameof(Init))]
+public static class Driver
+{
+    static string? Env(string key) => Environment.GetEnvironmentVariable("SA_BENCH_" + key);
+    static bool Host => Env("ROLE") == "host";
+    static ushort Port => ushort.Parse(Env("PORT")!);
+    static void HostPort(ref ushort __0) => __0 = Port;
+    static void ClientPort(ref ushort __2) => __2 = Port;
+    static void Report(object item) => File.AppendAllText(Env("LOG")!, JsonSerializer.Serialize(item) + "\n");
+    static async Task Frame(SceneTree tree) => await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+
+    public static void Init()
+    {
+        if (Env("ROLE") is not ("host" or "guest") || Env("LOG") == null) return;
+        var h = new Harmony("SpireAdvisor.IsolatedBenchmark");
+        h.Patch(AccessTools.Method(typeof(NetHostGameService), nameof(NetHostGameService.StartENetHost)),
+            prefix: new HarmonyMethod(typeof(Driver), nameof(HostPort)));
+        h.Patch(AccessTools.Constructor(typeof(ENetClientConnectionInitializer),
+            new[] { typeof(ulong), typeof(string), typeof(ushort) }),
+            prefix: new HarmonyMethod(typeof(Driver), nameof(ClientPort)));
+        Callable.From(Run).CallDeferred();
+    }
+
+    static async void Run()
+    {
+        var tree = (SceneTree)Engine.GetMainLoop();
+        try
+        {
+            var clock = Stopwatch.StartNew();
+            Engine.TimeScale = 2.0; // same animation speed for both arms
+            var entry = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "SpireAdvisor")
+                .GetType("SpireAdvisor.Entry")!;
+            var loopField = entry.GetField("Loop")!;
+            Report(new { stage = "boot", version = entry.GetField("Version")!.GetRawConstantValue(), profile = OS.GetUserDataDir() });
+            while (NRun.Instance == null && clock.Elapsed.TotalSeconds < 75)
+            {
+                if (NGame.Instance?.MainMenu?.SubmenuStack is { SubmenusOpen: true } stack
+                    && stack.Peek() is NCharacterSelectScreen { Lobby: { } lobby })
+                {
+                    if (lobby.Players.Count == 2)
+                    {
+                        // Standard selection has no seed-edit UI callback. Both
+                        // isolated clients supply the fixture before readying up.
+                        lobby.Seed = Env("SEED")!;
+                        SaveManager.Instance.SetFtuesEnabled(false);
+                        NModalContainer.Instance?.Clear();
+                        if (!Host) lobby.SetLocalCharacter(ModelDb.Character<Silent>(), false);
+                        lobby.SetReady(true);
+                        Report(new { stage = "ready", seed = lobby.Seed });
+                        break;
+                    }
+                }
+                await Frame(tree);
+            }
+            while ((NRun.Instance == null || loopField.GetValue(null) == null
+                    || NMapScreen.Instance is not { IsOpen: true, IsTravelEnabled: true })
+                   && clock.Elapsed.TotalSeconds < 95) await Frame(tree);
+            var rm = RunManager.Instance;
+            var state = rm.DebugOnlyGetState() ?? throw new Exception("no active run");
+            var player = LocalContext.GetMe((IPlayerCollection)state)!;
+            var seat = state.GetPlayerSlotIndex(player);
+            var team = state.Players.Select(p => p.Character.Id.Entry).ToArray();
+            if (state.Rng.StringSeed != Env("SEED") || state.AscensionLevel != 0 ||
+                seat != (Host ? 0 : 1) || !team.SequenceEqual(new[] {"IRONCLAD", "SILENT"}))
+                throw new Exception($"unexpected lobby {state.Rng.StringSeed} {seat} {string.Join(",", team)}");
+            var loop = loopField.GetValue(null)!;
+            var auto = AccessTools.Field(loop.GetType(), "_autoPlay").GetValue(loop)!;
+            bool Enabled() => (bool)auto.GetType().GetProperty("Enabled")!.GetValue(auto)!;
+            if (Enabled()) throw new Exception("unexpected autoplay at boot");
+            foreach (var pressed in new[] {true, false})
+            {
+                Input.ParseInputEvent(new InputEventKey { Keycode = Key.F10, PhysicalKeycode = Key.F10, Pressed = pressed });
+                await Frame(tree);
+                await Frame(tree);
+            }
+            if (!Enabled()) throw new Exception("F10 did not engage");
+            Report(new { stage = "start", seat, team, seed = state.Rng.StringSeed, ascension = state.AscensionLevel });
+            double next = 0;
+            while (rm.IsInProgress && !rm.HasRunEnded)
+            {
+                if (clock.Elapsed.TotalSeconds >= next)
+                {
+                    var round = CombatManager.Instance.DebugOnlyGetState()?.RoundNumber;
+                    Report(new { stage = "sample", floor = state.TotalFloor, room = state.CurrentRoom?.GetType().Name,
+                        hp = state.Players.Select(p => p.Creature.CurrentHp).ToArray(), round, enabled = Enabled() });
+                    next = clock.Elapsed.TotalSeconds + 3;
+                }
+                await Frame(tree);
+            }
+            string status = !rm.HasRunEnded || rm.IsAbandoned ? "aborted" :
+                rm.WinTime > 0 ? "win" : state.IsGameOver ? "loss" : "unknown";
+            Report(new { stage = "end", status, floor = state.TotalFloor, seconds = clock.Elapsed.TotalSeconds });
+            // The runner closes both processes after BOTH reports are durable.
+        }
+        catch (Exception ex) { Report(new { stage = "error", message = ex.ToString() }); }
+    }
+}

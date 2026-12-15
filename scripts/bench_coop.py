@@ -1,0 +1,231 @@
+"""Run paired, fixed-seed STS2 games using isolated Windows clients and real F10 actions."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from datetime import datetime
+from statistics import mean
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK = ROOT / "mod/obj/CoopBench"
+ROLES = ("host", "guest")
+VALID = ("win", "loss")
+
+
+def data(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def records(path):
+    if path.exists():
+        for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+
+def prepare(game, role):
+    peer = WORK / role
+    peer.mkdir(parents=True, exist_ok=True)
+    # Never run inside the Steam installation, link saves, or load its other mods.
+    for source in [*game.glob("*.dll"), game / "SlayTheSpire2.exe", game / "SlayTheSpire2.pck",
+                   game / "release_info.json", *game.glob("steam_appid.txt"),
+                   *(game / "data_sts2_windows_x86_64").rglob("*")]:
+        if not source.is_file():
+            continue
+        dst = peer / source.relative_to(game)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists() or (source.stat().st_size, source.stat().st_mtime_ns) != (
+                dst.stat().st_size, dst.stat().st_mtime_ns):
+            shutil.copy2(source, dst)
+    (peer / "override.cfg").write_text('[application]\nconfig/use_custom_user_dir=true\n'
+                                       f'config/custom_user_dir_name="CoopBench-{role}"\n')
+    driver = peer / "mods/CoopBench"
+    driver.mkdir(exist_ok=True, parents=True)
+    data(driver / "CoopBench.json", dict(id="CoopBench", name="CoopBench", version="1.0.0",
+                                         has_dll=True, affects_gameplay=False))
+    shutil.copy2(ROOT / "scripts/CoopBench/bin/Release/net9.0/CoopBench.dll", driver)
+    mod = peer / "mods/SpireAdvisor"
+    mod.mkdir(exist_ok=True)
+    shutil.copy2(ROOT / "mod/bin/Release/net9.0/SpireAdvisor.dll", mod)
+    shutil.copy2(ROOT / "mod/SpireAdvisor.json", mod)
+    shutil.copytree(ROOT / "vocab", mod / "vocab", dirs_exist_ok=True)
+    return peer
+
+
+def start(stack, args, cwd, log, env):
+    proc = subprocess.Popen(args, cwd=cwd, env=env, stdout=stack.enter_context(log.open("wb")),
+                            stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+    def close():
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=15)
+    stack.callback(close)
+    return proc
+
+
+def launch(stack, args, path, seed, arm, role):
+    peer = WORK / role
+    out = path / role
+    profile = out / f"CoopBench-{role}/default/1"
+    profile.mkdir(parents=True)
+    data(profile / "settings.save", dict(schema_version=8, mod_settings={"mods_enabled": True},
+                                          skip_intro_logo=True, fps_limit=60))
+    config = dict(server_host="127.0.0.1", server_port=args.port, auto_manage_server=False, scan_interval_ms=80,
+                  log_decisions=True, dump_frames=args.frames, language="zh", autoplay_enabled=False,
+                  combat_search=arm == "search", lookahead=args.mode if arm == "search" else "off",
+                  joint_combat=arm == "search", autoplay_hover_clear_ms=0,
+                  autoplay_double_click_guard_ms=1250, autoplay_delay_shop_open_ms=650)
+    for k in ("combat_card", "combat_end_turn", "macro", "card_select", "map", "auto_proceed"):
+        config["autoplay_delay_" + k + "_ms"] = 160
+    data(peer / "mods/SpireAdvisor/SpireAdvisor.config.json", config)
+    data(out / "settings.json", config)
+    env = dict(os.environ, APPDATA=str(out), SPIRE_ADVISOR_LOG_DIR=str(out / "advisor"),
+               SA_BENCH_ROLE=role, SA_BENCH_SEED=seed, SA_BENCH_PORT=str(args.udp),
+               SA_BENCH_LOG=str(out / "run.jsonl"))
+    mode = "host_standard" if role == "host" else "join"
+    return start(stack, [peer / "SlayTheSpire2.exe", "--headless", "--max-fps", "60",
+                         "--log-file", out / "game.log", "--force-steam=off", "--fastmp=" + mode],
+                 peer, out / "stdout.log", env)
+
+
+def run(args, folder, seed, arm):
+    path = folder / seed / arm
+    print(seed, arm, path, flush=True)
+    begin = time.monotonic()
+    status = "timeout"
+    with ExitStack() as stack:
+        host = launch(stack, args, path, seed, arm, "host")
+        # Wait for the host lobby before asking the guest to connect.
+        while time.monotonic() - begin < 65:
+            log = path / "host/game.log"
+            if host.poll() is not None or (log.exists() and "StartRunLobby" in log.read_text(errors="replace")):
+                break
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                try:
+                    probe.bind(("0.0.0.0", args.udp))
+                except OSError:
+                    break
+            time.sleep(.2)
+        guest = launch(stack, args, path, seed, arm, "guest")
+        while True:
+            logs = [list(records(path / r / "run.jsonl")) for r in ROLES]
+            if any(e["stage"] == "error" for events in logs for e in events):
+                status = "driver_error"
+                break
+            if all(events and events[-1]["stage"] == "end" for events in logs):
+                left, right = [events[-1] for events in logs]
+                status = left["status"] if (left["status"], left["floor"]) == (
+                    right["status"], right["floor"]) else "disagree"
+                break
+            if host.poll() is not None or guest.poll() is not None:
+                status = "client_exit"
+                break
+            if time.monotonic() - begin > args.timeout:
+                break
+            time.sleep(.5)
+    starts = [e for events in logs for e in events if e["stage"] == "start"]
+    if len(starts) != 2 or any(e["seed"] != seed or e["seat"] != i for i, e in enumerate(starts)):
+        status = "setup_error"
+    actions = [e for r in ROLES for f in (path / r / "advisor").glob("decisions*.jsonl")
+               for e in records(f) if e.get("chosen", -1) >= 0 and e.get("kind") == "Combat"]
+    if not actions and status in VALID:
+        status = "no_actions"
+    reports = [e["lookahead"] for e in actions if e.get("lookahead")]
+    joint = [r for r in reports if "joint" in r]
+    changed = [
+                   e for e in actions if ((e.get("lookahead") or {}).get("search") or {}).get("choice") == e["chosen"]
+                   and e.get("agrees") is False]
+    result = dict(seed=seed, arm=arm, status=status, seconds=round(time.monotonic() - begin, 1),
+                  floor=max((e.get("floor", 0) for events in logs for e in events), default=0),
+                  reports=len(reports), joint_reports=len(joint), confirmed_search_changes=len(changed),
+                  joint_complete=sum(r["joint"]["reason"] == "complete" for r in joint),
+                  combat_actions=len(actions), deviations=sum(e.get("agrees") is False for e in actions))
+    data(path / "result.json", result)
+    print(result, flush=True)
+    return result
+
+
+def summary(results):
+    paired = {}
+    for row in results:
+        paired.setdefault(row["seed"], {})[row["arm"]] = row
+    complete = [p for p in paired.values() if all(p.get(k, {}).get("status") in VALID for k in ("base", "search"))]
+    report = dict(pairs=len(complete), excluded=len(paired) - len(complete), results=results)
+    if complete:
+        for k in ("base", "search"):
+            report[k] = dict(win_rate=mean(p[k]["status"] == "win" for p in complete),
+                             avg_floor=mean(p[k]["floor"] for p in complete),
+                             avg_seconds=mean(p[k]["seconds"] for p in complete))
+        report["win_delta_pp"] = 100 * (report["search"]["win_rate"] - report["base"]["win_rate"])
+        report["search_only_wins"] = sum(p["search"]["status"] == "win" != p["base"]["status"] for p in complete)
+        report["base_only_wins"] = sum(p["base"]["status"] == "win" != p["search"]["status"] for p in complete)
+    return report
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--game", required=True, type=Path)
+    ap.add_argument("--models", required=True, type=Path)
+    ap.add_argument("--seeds", nargs="+", default=["C00PTEST1234"])
+    ap.add_argument("--port", default=47931, type=int)
+    ap.add_argument("--udp", default=33791, type=int)
+    ap.add_argument("--timeout", default=2400, type=int)
+    ap.add_argument("--frames", action="store_true")
+    ap.add_argument("--mode", choices=("balanced", "deep"), default="balanced")
+    args = ap.parse_args()
+    if sys.platform != "win32" or not all(re.fullmatch("[A-Z0-9]{1,12}", s) for s in args.seeds):
+        ap.error("requires Windows and 1-12 uppercase letters or digits per seed")
+    args.seeds = [s.replace("O", "0") for s in args.seeds]
+    if len(set(args.seeds)) != len(args.seeds):
+        ap.error("duplicate seeds")
+    args.models = args.models.resolve()
+    if args.timeout <= 0:
+        ap.error("positive timeout required")
+    folder = WORK / datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder.mkdir(parents=True)
+    print(folder, flush=True)
+    for port, kind in [(args.port, socket.SOCK_STREAM), (args.udp, socket.SOCK_DGRAM)]:
+        with socket.socket(socket.AF_INET, kind) as probe:
+            probe.bind(("0.0.0.0", port))
+    for role in ROLES:
+        prepare(args.game.resolve(), role)
+    def digest(p):
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    data(folder / "manifest.json", dict(game=json.loads((args.game / "release_info.json").read_text()),
+         mod=digest(ROOT / "mod/bin/Release/net9.0/SpireAdvisor.dll"),
+         weights={p.name:digest(p) for p in args.models.glob("*.pt")}, seeds=args.seeds, mode=args.mode))
+    with ExitStack() as stack:
+        server = start(stack, [sys.executable, "-B", "server/advisor_server.py", "--device", "cpu",
+                                "--models-dir", args.models, "--port", str(args.port), "--log", folder / "server.log"],
+                       ROOT, folder / "server-out.log", dict(os.environ, OMP_NUM_THREADS="2", MKL_NUM_THREADS="2"))
+        for _ in range(180):
+            if server.poll() is not None:
+                raise RuntimeError("server failed, see " + str(folder / "server-out.log"))
+            if (folder / "server.log").exists() and "READY listening" in (folder / "server.log").read_text(errors="replace"):
+                break
+            time.sleep(.5)
+        else:
+            raise TimeoutError("inference service did not start")
+        results = []
+        for i, seed in enumerate(args.seeds):
+            for arm in (("base", "search") if i % 2 == 0 else ("search", "base")):
+                results.append(run(args, folder, seed, arm))
+                data(folder / "summary.json", summary(results))
+                if results[-1]["status"] == "setup_error":
+                    raise RuntimeError("client setup failed, see run.jsonl and game.log")
+        if summary(results)["excluded"]:
+            sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

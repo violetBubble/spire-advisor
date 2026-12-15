@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="sts2" HintPath="../../mod/refs/sts2.publicized.dll" Private="false" />
+    <Reference Include="GodotSharp" HintPath="../../mod/refs/GodotSharp.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="../../mod/refs/0Harmony.dll" Private="false" />
+    <Compile Include="../../mod/Shim/IgnoresAccessChecksTo.cs" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,6 @@
 # Build outputs
+scripts/CoopBench/bin/
+scripts/CoopBench/obj/
 mod/bin/
 mod/obj/
 modelib-mod/adapter/bin/
