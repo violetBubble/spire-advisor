@@ -141,9 +141,24 @@ public static class Driver
             Report(new { stage = "start", seat, team, seed = state.Rng.StringSeed, ascension = state.AscensionLevel });
             double next = 0;
             string? lastReport = null;
+            double resume = 0;
             var analysis = AccessTools.Field(loop.GetType(), "_analysis");
             while (rm.IsInProgress && !rm.HasRunEnded)
             {
+                // Give both clients a stable opening observation for the
+                // smoke check. Full benchmark games never stop or pause F10.
+                if (check && resume == 0 && CombatManager.Instance.DebugOnlyGetState()?.RoundNumber >= 1)
+                {
+                    resume = clock.Elapsed.TotalSeconds + 8;
+                    await KeyPress(tree, Key.F10);
+                    if (Enabled()) throw new Exception("could not pause for the opening observation");
+                }
+                if (resume > 0 && clock.Elapsed.TotalSeconds >= resume)
+                {
+                    resume = -1;
+                    await KeyPress(tree, Key.F10);
+                    if (!Enabled()) throw new Exception("could not resume after the opening observation");
+                }
                 if (check && analysis.GetValue(loop) is JsonObject report && report["joint"] is JsonObject plan
                     && (bool?)report["more"] == false && report["id"]?.ToString() != lastReport)
                 {

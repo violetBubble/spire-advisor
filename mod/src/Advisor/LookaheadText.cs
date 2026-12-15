@@ -124,6 +124,16 @@ internal static class LookaheadText
             var steps = example.OfType<JsonObject>().Take(5).Select(s => JointStep(s, cards, zh));
             lines.Add((zh ? "假设顺序 " : "Example ") + string.Join(" → ", steps) + (example.Count > 5 ? " …" : ""));
         }
+        if (joint?["responses"] is JsonArray replies && rows.Count < legal)
+        {
+            foreach (var reply in replies.OfType<JsonObject>().Take(3))
+            {
+                if ((int?)reply["row"] is not int idx || idx < 0 || idx >= labels.Count
+                    || reply["steps"] is not JsonArray steps) continue;
+                var predicted = steps.OfType<JsonObject>().Select(step => JointStep(step, cards, zh));
+                lines.Add((zh ? "假设 " : "If ") + labels[idx] + " → " + string.Join(" → ", predicted));
+            }
+        }
         if (report["compared"] is JsonValue compared)
             lines.Add(zh ? $"相同假设下比较 {compared} 项，平局不计领先" : $"Comparing {compared} options, ties excluded");
         var seen = new HashSet<string>();
@@ -141,7 +151,7 @@ internal static class LookaheadText
             {
                 value = combat ? ((bool)item["next_turn"]! ? (zh ? "下回合 " : "Next ") : (zh ? "一步 " : "One step ")) : "";
                 if (joint != null)
-                    value = zh ? "团队 " : "Team ";
+                    value = zh ? $"团队（{item["samples"]} 组）" : $"Team ({item["samples"]} samples) ";
                 value += Percent(estimate);
                 if (joint != null && (int?)item["clears"] > 0)
                     value += zh ? $" · 清场 {item["clears"]}/{item["samples"]}" : $" · Clear {item["clears"]}/{item["samples"]}";

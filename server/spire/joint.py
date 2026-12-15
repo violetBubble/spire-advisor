@@ -72,6 +72,7 @@ def sample_view(source, deck, model, seat, scenario):
         for r in rows:
             r[I.DMG_SEAT0 + seat] = r[I.DMG_SEAT0 + original]
             r[I.DMG_SEAT0 + original] = -1
+    require(all(r[I.DMG_SEAT0 + seat] >= 0 for r in b.tables[T.INTENTS] if r[I.HITS]))
     incoming = sum(int(r[I.HITS]) * int(r[I.DMG_SEAT0 + seat]) for r in b.tables[T.INTENTS] if r[I.HITS])
     require(incoming >= 0)
     turn = b.ext(S.TURN_TABLE)
@@ -129,6 +130,7 @@ class Branch:
     cleared: bool = False
     unsupported: bool = False
     settled: dict = field(default_factory=dict)
+    replies: dict = field(default_factory=dict)
 
 
 class Joint:
@@ -137,6 +139,7 @@ class Joint:
     def __init__(self, job, overview, models, search):
         self.job = job
         self.models = models
+        self.last_seat = next(reversed(models))
         src = job.source
         self.local = int(src.gvals[G.ACTING_SEAT])
         self.actors = [self.local] + [i for i in sorted(models) if i != self.local
@@ -166,6 +169,13 @@ class Joint:
         b = Battle(frame, m.vocab, m.catalog, line.scenario * 65537 + len(line.traces))
         act = frame.actions[row]
         verb = Verb(int(act[A.VERB]))
+        step = dict(seat=seat, verb=verb.name, target=int(act[A.TGT_ROW]),
+                    card=int(frame.table(T.CARDS)[act[A.SRC_ROW], C.CARD_ID])
+                    if verb == Verb.PLAY_CARD else None)
+        # A model reply is useful even when its effect cannot be resolved.
+        # Only successfully applied steps enter the simulated trace.
+        if seat != self.local:
+            line.replies.setdefault(seat, step)
         if verb == Verb.END_TURN:
             # Ending one player's turn must not advance the enemies.
             b.me[P.READY_TO_END_TURN] = 1
@@ -180,9 +190,7 @@ class Joint:
                 child = b.finish()
             require(child is not None and child.kind in (Kind.COMBAT, Kind.CARD_SELECT))
         line.latest = line.views[seat] = child
-        line.traces.append(dict(seat=seat, verb=verb.name, target=int(act[A.TGT_ROW]),
-                                card=int(frame.table(T.CARDS)[act[A.SRC_ROW], C.CARD_ID])
-                                if verb == Verb.PLAY_CARD else None))
+        line.traces.append(step)
 
     def view(self, line, seat):
         model = self.models[seat]
@@ -317,7 +325,10 @@ class Joint:
                     else:
                         require(np.isfinite(value) and 0 <= value <= 1)
                         line.scores.append(float(value))
-            yield
+            # Publish the final result in this response. A second poll can
+            # miss the click deadline even if all values arrived in time.
+            if play or seat != self.last_seat or lo + len(batch) < len(groups):
+                yield
 
     def step(self):
         j = self.job
@@ -349,7 +360,12 @@ class Joint:
         if reason == "complete" and len(groups) != self.count:
             reason = "incomplete"
         search = dict(original=j.legal[0], sweeps=len(groups), reason=reason)
-        if self.auto and self.done and reason == "complete":
+        if self.auto and self.done and reason == "complete" and any(b.cleared for b in valid) \
+                and not all(b.cleared for b in valid):
+            # A cleared room is scored on an inventory view, while a live
+            # fight is scored in combat. Never rerank across the two horizons.
+            search["reason"] = "terminal"
+        elif self.auto and self.done and reason == "complete":
             scores = np.asarray(groups)
             means = scores.mean(axis=0)
             best = int(means.argmax())
@@ -366,7 +382,12 @@ class Joint:
         focus = search.get("choice", j.legal[0])
         example = next((b.traces for b in valid if b.root == focus),
                        next((b.traces for b in self.branches if b.root == focus), []))
+        # At most one example per root from the SAME sample. These describe
+        # teammate policy responses only and never enter the value comparison.
+        replies = [dict(row=b.root, steps=list(b.replies.values())) for b in self.branches
+                   if b.scenario == 0 and b.replies]
         result = dict(j.report, joint=dict(actors=self.actors, depth_limit=self.rounds, samples=self.count,
+                                           responses=replies,
                                            example=example, batches=self.batches, reason=reason),
                       rows=rows, more=not self.done, scenarios=len(groups),
                       elapsed_ms=round((time.monotonic() - j.start) * 1000, 1))

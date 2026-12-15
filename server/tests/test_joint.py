@@ -49,6 +49,9 @@ class JointTests(unittest.TestCase):
         cards = t.cards.copy()
         cards[:, [C.ZONE, C.SEAT, C.HAND_FLAGS, C.POS]] = [Zone.HAND if private else Zone.DECK, 0, 0, -1]
         cards[:, C.CARD_ID] = t.vocab.ids("card", ["STRIKE_IRONCLAD", "DEFEND_IRONCLAD"])
+        cards = np.concatenate([cards, *(cards.copy() for _ in range(len(t.seats) - 2))])
+        for i in range(2, len(t.seats)):
+            cards[(i - 1) * 2:i * 2, C.SEAT] = i
         seats = t.seats.copy()
         seats[:, P.CREATURE_ROW] = -1
         return parse_frame(_pack_obs_frame(
@@ -66,7 +69,7 @@ class JointTests(unittest.TestCase):
             self.assertEqual(seat, f.gvals[G.VIEW_SEAT])
             if f.kind == Kind.COMBAT:
                 self.assertTrue(all(r[C.SEAT] == seat for r in f.table(T.CARDS)))
-                self.assertEqual(list(f.table(T.SEATS)[:, P.PRIVATE_VISIBLE]), [1 - seat, seat])
+                self.assertEqual(list(f.table(T.SEATS)[:, P.PRIVATE_VISIBLE]), [int(i == seat) for i in range(f.n_seats)])
                 hp = f.table(T.CREATURES)[2, R.HP]
                 self.seen.append((seat, hp, f.gvals[G.COMBAT_ROUND]))
                 if f.gvals[G.COMBAT_ROUND]:
@@ -127,6 +130,8 @@ class JointTests(unittest.TestCase):
         self.assertTrue(all(b.cleared for b in strikes))
         self.assertTrue(all(b.scores == [.73, .73] for b in strikes))
         self.assertEqual(result["rows"][1]["clears"], 2)
+        self.assertEqual(result["search"]["reason"], "terminal")
+        self.assertNotIn("choice", result["search"])
         self.assertEqual(j.job.source.table(T.CREATURES)[2, R.HP], 12)
 
     def test_no_private_or_stale_deck_and_no_double_turn(self):
@@ -146,6 +151,38 @@ class JointTests(unittest.TestCase):
         self.assertEqual(f.table(T.SEATS)[1, P.DRAW_COUNT], -1)
         self.assertTrue(all(c[C.SEAT] == 0 for c in f.table(T.CARDS)))
         self.assertEqual(f.turn[0, S.TurnCol.OWNER_ROW], 0)
+
+    def test_three_and_four_players_share_one_enemy_response(self):
+        t = self.t
+        for n in (3, 4):
+            seat = n - 1
+            self.models[seat] = self.models[0]  # duplicate roles keep distinct views
+            t.seats = np.vstack([t.seats, t.seats[0]])
+            t.creatures = np.vstack([t.creatures, t.creatures[0]])
+            t.seats[seat, [P.SEAT, P.CREATURE_ROW]] = [seat, n]
+            t.creatures[n, R.SEAT] = seat
+            t.seats[seat, P.READY_TO_END_TURN] = int(n == 4)
+            j = self.job()
+            result = self.finish(j)
+            self.assertEqual(result["joint"]["reason"], "complete")
+            self.assertEqual(result["joint"]["actors"], [1, 0, 2])
+            for b in j.branches:
+                self.assertEqual(len(b.scores), n)
+                self.assertNotIn(3, [step["seat"] for step in b.traces])
+                for i, frame in b.settled.items():
+                    self.assertEqual(list(frame.table(T.SEATS)[:, P.READY_TO_END_TURN]), [0] * n)
+                    self.assertTrue(all(c[C.SEAT] == i for c in frame.table(T.CARDS)))
+
+    def test_early_ally_replies_are_never_commands(self):
+        j = self.job()
+        report = j.step()
+        self.assertTrue(report["more"])
+        self.assertTrue(report["joint"]["responses"])
+        self.assertNotIn("choice", report["search"])
+        j.job.deadline = 0
+        result = self.finish(j)
+        self.assertEqual(report["joint"]["responses"], result["joint"]["responses"])
+        self.assertNotIn("choice", result["search"])
 
     def test_protocol_keeps_raw_actions_and_cancels_on_new_input(self):
         e = _build_tiny_engine(vocab=self.t.vocab, catalog=self.t.catalog, calc=True, forecast=True)

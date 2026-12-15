@@ -81,9 +81,10 @@ def launch(stack, args, path, seed, arm, role):
     profile.mkdir(parents=True)
     data(profile / "settings.save", dict(schema_version=8, mod_settings={"mods_enabled": True},
                                           skip_intro_logo=True, fps_limit=60))
+    search = arm == "search" or args.baseline == "solo"
     config = dict(server_host="127.0.0.1", server_port=args.port, auto_manage_server=False, scan_interval_ms=80,
                   log_decisions=True, dump_frames=args.frames, language="zh", autoplay_enabled=False,
-                  combat_search=arm == "search", lookahead=args.mode if arm == "search" else "off",
+                  combat_search=search, lookahead=args.mode if search else "off",
                   joint_combat=arm == "search", autoplay_hover_clear_ms=0,
                   autoplay_double_click_guard_ms=1250, autoplay_delay_shop_open_ms=650)
     for k in ("combat_card", "combat_end_turn", "macro", "card_select", "map", "auto_proceed"):
@@ -140,24 +141,36 @@ def run(args, folder, seed, arm):
             if time.monotonic() - begin > args.timeout:
                 break
             time.sleep(.5)
+    result = outcome(path, seed, arm, logs, status, time.monotonic() - begin)
+    data(path / "result.json", result)
+    print(result, flush=True)
+    return result
+
+
+def outcome(path, seed, arm, logs, status, elapsed):
     starts = [e for events in logs for e in events if e["stage"] == "start"]
-    if len(starts) != 2 or any(e["seed"] != seed or e["seat"] != i for i, e in enumerate(starts)):
+    if (len(logs) != 2 or any(sum(e["stage"] == "start" for e in events) != 1 for events in logs)
+            or any(e.get("seed") != seed or e.get("seat") != i or e.get("ascension") != 0
+                   or e.get("team") != ["IRONCLAD", "SILENT"] for i, e in enumerate(starts))):
         status = "setup_error"
-    actions = [e for r in ROLES for f in (path / r / "advisor").glob("decisions*.jsonl")
-               for e in records(f) if e.get("chosen", -1) >= 0 and e.get("kind") == "Combat"]
-    if not actions and status in VALID:
-        status = "no_actions"
+    actions = []
+    for role in ROLES:
+        played = [e for f in (path / role / "advisor").glob("decisions*.jsonl")
+                  for e in records(f) if e.get("chosen", -1) >= 0 and e.get("kind") == "Combat"]
+        if not played and status in VALID:
+            status = "no_actions"
+        actions.extend(played)
     reports = [e["lookahead"] for e in actions if e.get("lookahead")]
     joint = [r for r in reports if "joint" in r]
     changed = [e for e in actions if e.get("agrees") is False and
                ((e.get("lookahead") or {}).get("search") or {}).get("choice") == e["chosen"]]
-    result = dict(seed=seed, arm=arm, status=status, seconds=round(time.monotonic() - begin, 1),
+    result = dict(seed=seed, arm=arm, status=status, seconds=round(elapsed, 1),
                   floor=max((e.get("floor", 0) for events in logs for e in events), default=0),
                   reports=len(reports), joint_reports=len(joint), confirmed_search_changes=len(changed),
+                  joint_responses=sum(bool(r["joint"].get("responses")) for r in joint),
+                  joint_changes=sum("joint" in e["lookahead"] for e in changed),
                   joint_complete=sum(r["joint"]["reason"] == "complete" for r in joint),
                   combat_actions=len(actions), deviations=sum(e.get("agrees") is False for e in actions))
-    data(path / "result.json", result)
-    print(result, flush=True)
     return result
 
 
@@ -191,6 +204,8 @@ def main():
     ap.add_argument("--parallel", action="store_true", help="four clients, two servers, uses adjacent ports")
     ap.add_argument("--frames", action="store_true")
     ap.add_argument("--check", action="store_true", help="only test input locks and live co-op projections")
+    ap.add_argument("--baseline", choices=("off", "solo"), default="off",
+                    help="off disables all lookahead, solo keeps single-seat search in the control game")
     ap.add_argument("--mode", choices=("balanced", "deep"), default="balanced")
     args = ap.parse_args()
     if sys.platform != "win32" or not all(re.fullmatch("[A-Z0-9]{1,12}", s)
@@ -205,6 +220,8 @@ def main():
         ap.error("use TCP and UDP ports from 1024 to 65535")
     if args.timeout <= 0:
         ap.error("positive timeout required")
+    if args.check and len(args.seeds) != 1:
+        ap.error("--check accepts one seed")
     if args.check and args.parallel:
         ap.error("--check runs a single pair of clients")
     if args.parallel and max(args.port, args.udp) == 65535:
@@ -225,13 +242,14 @@ def main():
     def digest(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()
 
-    files = [ROOT / "mod/bin/Release/net9.0/SpireAdvisor.dll",
+    files = [Path(__file__).resolve(), ROOT / "mod/SpireAdvisor.json",
+             *sorted((ROOT / "vocab").rglob("*.json")), ROOT / "mod/bin/Release/net9.0/SpireAdvisor.dll",
              ROOT / "scripts/CoopBench/bin/Release/net9.0/CoopBench.dll",
              *sorted((ROOT / "server").glob("*.py")), *sorted((ROOT / "server/spire").glob("*.py"))]
     data(folder / "manifest.json", dict(game=json.loads((args.game / "release_info.json").read_text()),
          code={p.relative_to(ROOT).as_posix(): digest(p) for p in files},
          weights={p.name:digest(p) for p in args.models.glob("*.pt")}, seeds=args.seeds,
-         speed=args.speed, parallel=args.parallel, mode=args.mode, timeout=args.timeout))
+         speed=args.speed, parallel=args.parallel, baseline=args.baseline, check=args.check, mode=args.mode, timeout=args.timeout))
     with ExitStack() as stack:
         for i, lane in enumerate(lanes):
             start_server(stack, lane, folder, str(i))
