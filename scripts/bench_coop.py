@@ -1,5 +1,6 @@
 """Run paired, fixed-seed STS2 games using isolated Windows clients and real F10 actions."""
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
@@ -168,12 +169,19 @@ def outcome(path, seed, arm, logs, status, elapsed, ascension=0):
         actions.extend(played)
     reports = [e["lookahead"] for e in actions if e.get("lookahead")]
     joint = [r for r in reports if "joint" in r]
+    # A visible joint preview without a search object cannot affect F10.
+    # Preserve the last reason at click time, even if the preview keeps running.
+    searches = [r for r in joint if isinstance(r.get("search"), dict)]
+    reasons = Counter(r["search"].get("reason") or "unknown" for r in searches)
     changed = [e for e in actions if e.get("agrees") is False and
                ((e.get("lookahead") or {}).get("search") or {}).get("choice") == e["chosen"]]
     result = dict(seed=seed, ascension=ascension, arm=arm, status=status, seconds=round(elapsed, 1),
                   floor=max((e.get("floor", 0) for events in logs for e in events), default=0),
                   reports=len(reports), joint_reports=len(joint), confirmed_search_changes=len(changed),
                   joint_responses=sum(bool(r["joint"].get("responses")) for r in joint),
+                  joint_preview_only=len(joint) - len(searches),
+                  joint_search_reasons=dict(reasons),
+                  joint_search_complete=sum(r["joint"]["reason"] == "complete" for r in searches),
                   joint_changes=sum("joint" in e["lookahead"] for e in changed),
                   joint_complete=sum(r["joint"]["reason"] == "complete" for r in joint),
                   combat_actions=len(actions), deviations=sum(e.get("agrees") is False for e in actions))

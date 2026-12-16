@@ -46,6 +46,20 @@ class BenchTests(unittest.TestCase):
         self.logs = [self.logs[0] + [dict(self.logs[0][0], seat=1)], []]
         self.assertEqual(self.result()["status"], "setup_error")
 
+    def test_preview_and_pending_search_do_not_count_as_finished_searches(self):
+        def played(state, reason=None):
+            report = dict(joint=dict(reason=state))
+            if reason:
+                report["search"] = dict(reason=reason)
+            return dict(kind="Combat", chosen=0, agrees=True, lookahead=report)
+        self.save("host", played("running"), played("complete"), played("running", "incomplete"))
+        self.save("guest", played("complete", "policy"), played("running", "running"))
+        r = self.result()
+        self.assertEqual((r["joint_reports"], r["joint_preview_only"]), (5, 2))
+        self.assertEqual((r["joint_complete"], r["joint_search_complete"]), (2, 1))
+        self.assertEqual(r["joint_search_reasons"], dict(policy=1, running=1, incomplete=1))
+        self.assertEqual(r["joint_changes"], 0)
+
     def test_only_paired_terminal_results_enter_statistics(self):
         def group(seed, *outcomes):
             return [dict(seed=seed, arm=arm, status=outcome, seconds=10, floor=12)
