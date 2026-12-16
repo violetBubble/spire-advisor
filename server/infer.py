@@ -2039,6 +2039,7 @@ class AdvisorEngine:
                 "team_win": True,
                 "party_decisions": 1,
                 "joint_combat": 1,
+                "joint_hands": 1,
                 "rest_review": 1,
                 "lookahead": 1,
                 "combat_search": 1,
@@ -2752,11 +2753,11 @@ class AdvisorEngine:
                 if len(pending) == 3:
                     job = pending[2]
                 else:
-                    _, model, game, mode, payload, actions, search, heals, deck_bytes = pending
+                    _, model, game, mode, payload, actions, search, heals, deck_bytes, hands = pending
                     track = self.games.get(game)
                     job = Lookahead(model, parse_frame(payload), actions, mode,
                                     track.history if track else None, search=search, mend_heals=heals)
-                    if deck_bytes and job.combat and mode != "fast" and len(job.legal) > 1:
+                    if deck_bytes and hands and job.combat and mode != "fast" and len(job.legal) > 1:
                         try:
                             from spire.joint import Joint
                             deck = parse_frame(deck_bytes, verify_hashes=True)
@@ -2774,7 +2775,7 @@ class AdvisorEngine:
                                 models[i] = m
                             else:
                                 if len(models) > 1:
-                                    job = Joint(job, deck, models, search)
+                                    job = Joint(job, deck, models, search, hands)
                         except Exception as error:
                             log.debug("Joint hypothesis unavailable: %s", error)
                 result = job.step()
@@ -2803,6 +2804,12 @@ class AdvisorEngine:
                 raise ValueError("op 'infer' requires 'id'")
             if "game" not in header:
                 raise ValueError("op 'infer' requires 'game'")
+            hands = b""
+            if "joint_hands_size" in header:
+                size = header["joint_hands_size"]
+                if type(size) is not int or not 0 < size < len(frame_bytes) or "joint_size" not in header:
+                    raise ValueError("invalid joint hand length")
+                frame_bytes, hands = frame_bytes[:-size], frame_bytes[-size:]
             deck_bytes = b""
             if "joint_size" in header:
                 size = header["joint_size"]
@@ -2842,7 +2849,7 @@ class AdvisorEngine:
                     and not reply.get("character_mismatch") and reply.get("actions")):
                 search = header.get("combat_search") is True and search_eligible(reply)
                 self._analysis = (header["id"], self.model, header["game"], mode, frame_bytes,
-                                  reply["actions"], search, header.get("mend_heals"), deck_bytes)
+                                  reply["actions"], search, header.get("mend_heals"), deck_bytes, hands)
             return reply
         if op == "list_models":
             if frame_bytes:

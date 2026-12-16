@@ -1,19 +1,19 @@
-"""Bounded multi-role response search. No remote hand, draw order or game seed.
+"""Bounded multi-role response search from dealt hands, without future pile order.
 
-Each root faces the same sampled decks. Actors only see their own simulated
-piles and the common board, and the caller executes at most the local root.
+Each model sees its own hand and the shared board. The public deck supplies
+only an unordered approximation for subsequent hypothetical draws.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-import random
+import hashlib
 import time
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from . import schema as S
 from .battle import Battle
-from .projection import Board, Macro, Unsupported, action, public, require
+from .projection import Board, Macro, Unsupported, action, at, public, require
 from .schema import (ActionCol as A, CardCol as C, CreatureCol as R, G, IntentCol as I,
                      Kind, PowerCol as W, SeatCol as P, Table as T, TurnCol as U, Verb, Zone)
 
@@ -24,8 +24,36 @@ def _transfer(dst, src, row):
     return new
 
 
-def sample_view(source, deck, model, seat, scenario):
-    """Discard the local piles before constructing an ally's hypothetical OBS."""
+def decode_hands(source, packet, vocab):
+    """Validate the mod-only HND1 packet. It cannot supply draw or discard rows."""
+    require(isinstance(packet, bytes) and 44 <= len(packet) <= 262144 and len(packet) % 4 == 0)
+    digest = hashlib.sha256(source.payload)
+    digest.update(packet[32:])
+    require(packet[:32] == digest.digest() and packet[32:36] == b"HND1")
+    words = np.frombuffer(packet, dtype="<i4", offset=36)
+    n, nv = map(int, words[:2])
+    require(0 <= n <= 10 * (source.n_seats - 1) and nv >= 0 and len(words) == 2 + n * len(C) + nv * len(S.VarCol))
+    local = int(source.gvals[G.ACTING_SEAT])
+    seats = source.table(T.SEATS)
+    hands = {i: [] for i in range(source.n_seats) if i != local}
+    variables = [[] for _ in range(n)]
+    for var in words[2 + n * len(C):].reshape(nv, len(S.VarCol)):
+        require(var[S.VarCol.OWNER_TABLE] == T.CARDS and var[S.VarCol.TARGET_ROW] == -1
+                and 1 < var[S.VarCol.VAR_ID] < vocab.size("var_name"))
+        at(variables, int(var[S.VarCol.OWNER_ROW])).append(var)
+    for idx, card in enumerate(words[2:2 + n * len(C)].reshape(n, len(C))):
+        seat = int(card[C.SEAT])
+        require(seat in hands and card[C.ZONE] == Zone.HAND and card[C.COUNT] == 1
+                and card[C.POS] == len(hands[seat]) and card[C.LINK_ROW] == -1
+                and 1 < card[C.CARD_ID] < vocab.size("card") and card[C.UPGRADE_LEVEL] >= 0)
+        hands[seat].append((card, variables[idx]))
+    for seat, hand in hands.items():
+        require(len(hand) == seats[seat, P.HAND_COUNT] and len(hand) <= 10)
+    return hands
+
+
+def dealt_view(source, deck, model, seat, hand):
+    """Replace local card rows with the corresponding ally's actual hand."""
     b = Board(source, model.vocab)
     original = b.seat
     require(original != seat)
@@ -38,25 +66,26 @@ def sample_view(source, deck, model, seat, scenario):
     b.actions[:] = [action(Verb.END_TURN, seat)]
     b.tables[T.REFS].clear()
     b.tables[T.CELLS].clear()
-    # Card identities and multiplicities come solely from the public deck.
-    pool = []
-    for card in deck.cards:
-        if card[C.SEAT] == seat:
-            require(0 < card[C.COUNT] <= 1000)
-            pool.extend([card] * int(card[C.COUNT]))
-    count = int(player[P.HAND_COUNT])
-    require(0 <= count <= 10 and count <= len(pool) == player[P.DECK_COUNT])
-    # Shuffle independently by seat. Complementary windows from the same
-    # shuffle reduce duplicate hands in the first two small-deck samples.
-    random.Random(((scenario // 2) << 8) + seat).shuffle(pool)
-    if scenario % 2:
-        pool.reverse()
-    for i, card in enumerate(pool):
-        r = _transfer(b, deck, card)
-        r[C.COUNT] = 1
-        r[C.ZONE], r[C.POS] = (Zone.HAND, i) if i < count else (Zone.DRAW, -1)
+    # Subtract a matching deck entry at most once. Temporary cards, status
+    # cards and in-combat upgrades must survive even without a deck match.
+    require(len(hand) == player[P.HAND_COUNT])
+    pool = [(r, int(r[C.COUNT])) for r in deck.cards if r[C.SEAT] == seat]
+    require(all(0 < n <= 1000 for _, n in pool) and sum(n for _, n in pool) == player[P.DECK_COUNT])
+    for card, variables in hand:
+        r = card.copy()
         b.cards.append(r)
-    player[P.DRAW_COUNT] = len(pool) - count
+        b.vars[id(r)] = [v.copy() for v in variables]
+        match = next((i for i, (c, n) in enumerate(pool) if n and c[C.CARD_ID] == r[C.CARD_ID]
+                      and c[C.UPGRADE_LEVEL] == r[C.UPGRADE_LEVEL]), None)
+        if match is not None:
+            original_card, copies = pool[match]
+            pool[match] = original_card, copies - 1
+    for card, copies in pool:
+        if copies:
+            r = _transfer(b, deck, card)
+            r[C.COUNT], r[C.ZONE], r[C.POS] = copies, Zone.DRAW, -1
+            b.cards.append(r)
+    player[P.DRAW_COUNT] = sum(n for _, n in pool)
     # The remote damage column is masked. Use the public attack as a
     # conditional estimate only when player-specific modifiers agree.
     owners = [b.tables[T.SEATS][i][P.CREATURE_ROW] for i in (original, seat)]
@@ -81,7 +110,7 @@ def sample_view(source, deck, model, seat, scenario):
     turn[0, :4] = owners[1], player[P.HP], player[P.BLOCK], incoming
     turn[0, U.HP_LOSS_NOW] = max(0, incoming - player[P.BLOCK])
     b.clear(S.TURN_CALC6_TABLE, S.PUB_RUN_TABLE, S.CALC6R6_RUN_TABLE)
-    view = Battle(b.finish(), model.vocab, model.catalog, scenario)
+    view = Battle(b.finish(), model.vocab, model.catalog, 0)
     view.turn[U.END_BLOCK] = view.passive_block(view.hero[R.BLOCK])
     view.starting_loss = max(0, incoming - view.hero[R.BLOCK] - view.turn[U.END_BLOCK])
     view.touched.add("STRENGTH_POWER")  # recompute printed attack/block previews
@@ -144,7 +173,7 @@ class Branch:
 class Joint:
     """One poll advances one bounded inference batch, with a deadline for the whole job."""
 
-    def __init__(self, job, overview, models, search):
+    def __init__(self, job, overview, models, search, hand_packet=None):
         self.job = job
         self.models = models
         self.last_seat = next(reversed(models))
@@ -164,6 +193,10 @@ class Joint:
                 and not len(src.table(T.ORBS)) and not len(src.table(T.ARROWS)))
         for col in (P.CHARACTER_ID, P.HP, P.MAX_HP, P.DECK_COUNT):
             require(np.array_equal(src.table(T.SEATS)[:, col], overview.table(T.SEATS)[:, col]))
+        hands = decode_hands(src, hand_packet, job.model.vocab)
+        deck = Board(overview, job.model.vocab)
+        self.views = {i: src if i == self.local else dealt_view(src, deck, m, i, hands[i])
+                      for i, m in models.items()}
         self.overview = overview
         self.auto = search and job.tree is not None
         self.rounds = job.depth_limit
@@ -261,20 +294,17 @@ class Joint:
 
     def run(self):
         j = self.job
-        deck = Board(self.overview, j.model.vocab)
         for sample in range(self.count):
-            views = {i: j.source if i == self.local else sample_view(j.source, deck, m, i, sample)
-                     for i, m in self.models.items()}
             for root in j.legal:
                 if j.expired():
                     return
-                line = Branch(root, sample, views.copy(), j.source)
+                line = Branch(root, sample, self.views.copy(), j.source)
                 self.branches.append(line)
                 try:
                     self.play(line, self.local, j.source, root)
                 except (Unsupported, IndexError, ValueError, KeyError):
                     line.unsupported = True
-        # The same hand sample is conditioned on each local root. Responses
+        # All samples start with identical dealt hands. Responses
         # therefore see kills, changes in block, debuffs and lost targets.
         yield from self.prompts(self.local)
         for step in range(1, self.rounds * len(self.actors)):
@@ -407,7 +437,7 @@ class Joint:
         # teammate policy responses only and never enter the value comparison.
         replies = [dict(row=b.root, steps=list(b.replies.values())) for b in self.branches
                    if b.scenario == 0 and b.replies]
-        joint = dict(actors=self.actors, depth_limit=self.rounds, samples=self.count,
+        joint = dict(hand_source="dealt", actors=self.actors, depth_limit=self.rounds, samples=self.count,
                      responses=replies, example=example, batches=self.batches, reason=reason)
         result = dict(j.report, joint=joint, budget_ms=self.limit if self.viable else j.budget,
                       rows=rows, more=not self.done, scenarios=len(groups),

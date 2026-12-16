@@ -119,7 +119,7 @@ internal static class LookaheadText
         if (joint != null)
         {
             basis = basis.Replace(zh ? "树搜索" : "MCTS", zh ? "联合搜索" : "Co-op search");
-            basis += zh ? " · 队友公开牌组抽样" : " · Sampled public decks";
+            basis += zh ? " · 队友当前手牌" : " · Current ally hands";
         }
         else if (combat && (bool)report["coop"]!) basis += zh ? " · 假设队友不再行动" : " · Allies hold";
         lines.Add($"{basis} · {report["elapsed_ms"]} ms");

@@ -1202,7 +1202,8 @@ public sealed class AdvisorLoop : IDisposable
             : (_skipNextStepIncrement && r.State == ScanState.Ask && !isMapPeek && _step > 0) ? _step : _step + 1;
         byte[] frame = _frames.Encode(d, episode, encodedStep, _autoSteps);
         _encodeMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
-        ulong hash = PartyDecision.StateHash(d, frame);
+        byte[]? hands = CaptureHands(d, r.State);
+        ulong hash = PartyDecision.StateHash(d, frame, hands);
         AskDecision = r.State == ScanState.Ask ? d : null;
         if (hash == _lastHash)
         {
@@ -1340,23 +1341,28 @@ public sealed class AdvisorLoop : IDisposable
             && _client.Hello?["lookahead"]?.GetValue<int>() == 1)
         {
             req.Header["lookahead"] = _analysisMode;
-            if (_jointEnabled && r.IsMultiplayer && d.Kind == DecisionKind.Combat && _analysisMode != "fast"
-                && _client.Hello?["joint_combat"]?.GetValue<int>() == 1 && d.Episode.Run.Players.Count <= 4)
+            if (hands != null)
             {
                 try
                 {
-                    // Public permanent decks only. Do not change ViewSeat to
-                    // observe anyone else's hand or draw/discard piles.
+                    // Bind the hand snapshot to this exact frame. Keep the public deck separate.
                     var deck = PartyDecision.EncodeOverview(_frames, d.Episode, PartyDecision.Overview(d.Episode), d.ActingSeat);
+                    var packet = System.Security.Cryptography.SHA256.HashData(frame.Concat(hands).ToArray())
+                        .Concat(hands).ToArray();
                     if (dumpPath != null)
                     {
-                        try { File.WriteAllBytes(Path.ChangeExtension(dumpPath, ".deck"), deck); }
-                        catch (IOException error) { Log.Warn($"public deck dump failed: {error.Message}"); }
+                        try
+                        {
+                            File.WriteAllBytes(Path.ChangeExtension(dumpPath, ".deck"), deck);
+                            File.WriteAllBytes(Path.ChangeExtension(dumpPath, ".hands"), packet);
+                        }
+                        catch (IOException error) { Log.Warn($"joint snapshot dump failed: {error.Message}"); }
                     }
                     req.Header["joint_size"] = deck.Length;
-                    req.Frame = req.Frame.Concat(deck).ToArray();
+                    req.Header["joint_hands_size"] = packet.Length;
+                    req.Frame = req.Frame.Concat(deck).Concat(packet).ToArray();
                 }
-                catch (Exception error) { Log.Warn($"public deck unavailable: {error.Message}"); }
+                catch (Exception error) { Log.Warn($"joint snapshot unavailable: {error.Message}"); }
             }
             if (_searchEnabled && _analysisMode is "balanced" or "deep" && r.State == ScanState.Ask
                 && d.Kind == DecisionKind.Combat && _client.Hello?["combat_search"]?.GetValue<int>() == 1)
@@ -1377,6 +1383,24 @@ public sealed class AdvisorLoop : IDisposable
         ConnectionStatus(null);
         Render();
         _ = nowMs;
+    }
+
+    private byte[]? CaptureHands(Decision d, ScanState state)
+    {
+        if (state != ScanState.Ask || d.Kind != DecisionKind.Combat || !d.Episode.IsMultiplayer
+            || !_cfg.JointCombat || _cfg.Lookahead is not ("balanced" or "deep")
+            || d.Episode.Run.Players.Count is < 2 or > 4
+            || _client.Hello?["joint_hands"]?.GetValue<int>() != 1) return null;
+        try
+        {
+            using (PreviewCloneGuard.Enter(d))
+                return _frames.Encoder.EncodeDealtHands(d);
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"teammate hand unavailable: {error.Message}");
+            return null;
+        }
     }
 
     private bool MatchesShownCombat(ScanResult scan)
@@ -1475,7 +1499,8 @@ public sealed class AdvisorLoop : IDisposable
         // The scanner reuses its Decision object, so compare with the saved frame, not planned.
         if (kind is DecisionKind.Combat or DecisionKind.Map or DecisionKind.Treasure or DecisionKind.Rest
             && (current.State != _shownState
-            || PartyDecision.StateHash(live, _frames.Encode(live, _lastEpisode, _step, _autoSteps)) != _lastHash))
+            || PartyDecision.StateHash(live, _frames.Encode(live, _lastEpisode, _step, _autoSteps),
+                CaptureHands(live, current.State)) != _lastHash))
         {
             return false;
         }

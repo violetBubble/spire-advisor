@@ -44,8 +44,9 @@ internal static class PartyDecision
         return mask;
     }
 
-    public static ulong StateHash(Decision d, byte[] frame) =>
-        FrameSource.ContentHash(frame) ^ unchecked((ulong)RestReady(d) * 0x9E3779B97F4A7C15UL);
+    public static ulong StateHash(Decision d, byte[] frame, byte[]? hands = null) =>
+        FrameSource.ContentHash(frame) ^ (hands == null ? 0UL : FrameSource.ContentHash(hands, observation: false))
+        ^ unchecked((ulong)RestReady(d) * 0x9E3779B97F4A7C15UL);
 
     public static bool CanMend(Decision d, int row, JsonObject? reply)
     {

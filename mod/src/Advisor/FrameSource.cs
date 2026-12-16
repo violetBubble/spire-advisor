@@ -217,13 +217,13 @@ public sealed class FrameSource
     }
 
     /// <summary>A content hash of a frame without the words that change between identical states (episode, step, auto steps, host time).</summary>
-    public static ulong ContentHash(byte[] frame)
+    public static ulong ContentHash(byte[] frame, bool observation = true)
     {
         ulong h = 14695981039346656037UL;
         for (int i = 0; i < frame.Length; i++)
         {
             int word = i >> 2;
-            if (word == Hd.EpisodeId || word == Hd.StepId || word == Hd.AutoSteps || word == Hd.HostUs)
+            if (observation && (word == Hd.EpisodeId || word == Hd.StepId || word == Hd.AutoSteps || word == Hd.HostUs))
             {
                 continue;
             }

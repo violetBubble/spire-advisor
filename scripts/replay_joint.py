@@ -1,4 +1,4 @@
-"""Replay recorded public co-op observations. No lobby, seed or game process required."""
+"""Replay co-op observations and the matching dealt-hand snapshots. No lobby, seed or game process required."""
 import argparse
 from collections import Counter
 import json
@@ -44,7 +44,7 @@ def observations(paths, ascension, floors, first):
                 yield file, frame, deck
 
 
-def replay(engine, frame, deck, mode, coverage):
+def replay(engine, frame, deck, mode, coverage, hand_packet):
     # Enumerate the recorded legal actions. This is a transition coverage
     # test with the real continuation policies, never an F10 recommendation.
     rows = [dict(row=i, banned=False) for i in range(frame.n_actions)]
@@ -64,7 +64,7 @@ def replay(engine, frame, deck, mode, coverage):
             # Preserve depth, sampling and model choices. Only remove the
             # wall clock in this offline job so mechanics can be isolated.
             job.deadline = float("inf")
-        joint = Joint(job, deck, models, False)
+        joint = Joint(job, deck, models, False, hand_packet)
     except Unsupported:
         return dict(reason="ineligible", evaluated=0, groups=0, roots=frame.n_actions)
     while not joint.done:
@@ -92,7 +92,10 @@ def main():
     reasons = Counter()
     roots = evaluated = 0
     for path, frame, deck in observations(args.paths, args.ascension, args.floors, args.first_per_turn):
-        result = replay(engine, frame, deck, args.mode, args.coverage)
+        packet = path.with_suffix(".hands")
+        if not packet.is_file():
+            ap.error(f"no dealt-hand snapshot for {path} (use coop.14+ recordings)")
+        result = replay(engine, frame, deck, args.mode, args.coverage, packet.read_bytes())
         reasons[result["reason"]] += 1
         roots += result["roots"]
         evaluated += result["evaluated"]

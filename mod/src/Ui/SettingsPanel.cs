@@ -291,7 +291,7 @@ public sealed class SettingsPanel : IDisposable
             v => { _cfg.CombatSearch = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
-        AddTogglePill(analysisRow, zh ? "联机联合推演（公开牌组抽样）" : "Co-op planning (sample public decks)",
+        AddTogglePill(analysisRow, zh ? "联机联合推演（队友当前手牌）" : "Co-op planning (current hands)",
             () => _cfg.JointCombat,
             v => { _cfg.JointCombat = v; NotifyChanged(immediateSave: true); },
             expand: false);

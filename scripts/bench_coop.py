@@ -132,8 +132,9 @@ def run(args, folder, seed, arm):
                 status = "driver_error"
                 break
             if args.check and all(any(e["stage"] == "input_lock" for e in lines) for lines in logs):
-                if (all(any(e["stage"] == "joint" for e in lines) for lines in logs)
-                        and any(e["stage"] == "joint" and e["sample"]["reason"] == "complete"
+                if (all(any(e["stage"] == "joint" and e["sample"].get("hand_source") == "dealt" for e in lines) for lines in logs)
+                        and any(e["stage"] == "joint" and e["sample"].get("hand_source") == "dealt"
+                                and e["sample"]["reason"] == "complete"
                                 for lines in logs for e in lines)):
                     status = "verified"
                     break
