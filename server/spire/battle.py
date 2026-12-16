@@ -56,6 +56,8 @@ def public_hazards(frame):
             alerts.add("explosive")
         if flags & S.FoeCalc5Flag.IS_DEATH_BLOW_INTENT:
             alerts.add("deathblow")
+        if flags & S.FoeCalc5Flag.IS_SANDPIT_LETHAL_NEXT_TURN:
+            alerts.add("sandpit")
     return sorted(alerts)
 
 
@@ -102,6 +104,8 @@ def outlook(frame, vocab):
 
 # Mechanics only. Card names select transitions, never action weights.
 _SIMPLE = frozenset("""
+SETUP_STRIKE PREDATOR SLIMED ANGER DISMANTLE STOMP PYRE CALCULATED_GAMBLE EXPERTISE PILLAGE FEEL_NO_PAIN
+UNTOUCHABLE TOXIC RELAX DEMON_FORM DEMONIC_SHIELD
 BASH BEAM_CELL BLUDGEON DASH DEFLECT FALLING_STAR IRON_WAVE NEUTRALIZE
 POISONED_STAB REAP SHIV SLICE SUCKER_PUNCH TWIN_STRIKE UPPERCUT THUNDERCLAP
 DAGGER_SPRAY CLEAVE WHIRLWIND SKEWER BACKFLIP POMMEL_STRIKE SHRUG_IT_OFF
@@ -140,9 +144,11 @@ class Battle(Board):
         self.hit_rng = random.Random(seed ^ 0xBB11)
         self.turn = next((r for r in self.ext(S.TURN_TABLE) if r[U.OWNER_ROW] == self.owner), None)
         self.old_incoming = self.incoming()
+        self.starting_toxic = self.toxic_damage()
         self.starting_loss = int(self.turn[U.HP_LOSS_NOW]) if self.turn is not None else None
-        self.relics = {name(vocab, "relic", r[S.RelicCol.RELIC_ID]) for r in self.tables[T.RELICS]
-                       if r[0] == self.seat and r[1] == S.ItemZone.OWNED}
+        self.owned = {name(vocab, "relic", r[S.RelicCol.RELIC_ID]): r for r in self.tables[T.RELICS]
+                      if r[0] == self.seat and r[1] == S.ItemZone.OWNED}
+        self.relics = self.owned.keys()
         self.root_actions = list(self.actions)
         self.root_cards = tuple(self.cards)
 
@@ -157,7 +163,9 @@ class Battle(Board):
     def grant(self, who, key, amount):
         if not amount or not self.units[who][R.ALIVE]:
             return
-        is_buff = key in ("STRENGTH_POWER", "DEXTERITY_POWER")
+        is_buff = key in ("STRENGTH_POWER", "DEXTERITY_POWER", "SETUP_STRIKE_POWER",
+                          "DRAW_CARDS_NEXT_TURN_POWER", "PYRE_POWER", "RETAIN_HAND_POWER",
+                          "FEEL_NO_PAIN_POWER", "ENERGY_NEXT_TURN_POWER", "DEMON_FORM_POWER")
         artifact = self.power(who, "ARTIFACT_POWER")
         if not is_buff and artifact is not None and artifact[W.AMOUNT] > 0:
             artifact[W.AMOUNT] -= 1
@@ -174,6 +182,14 @@ class Battle(Board):
             for r in self.tables[T.INTENTS]:
                 if r[I.OWNER_ROW] == who and r[I.HITS] > 0 and r[I.DMG_SEAT0 + self.seat] >= 0:
                     r[I.DMG_SEAT0 + self.seat] = r[I.DMG_SEAT0 + self.seat] * 3 // 4
+            # Apply a newly introduced multi-turn Weak to next-turn
+            # previews once. It must survive frame serialization and seat
+            # switches without a second reduction at enemy resolution.
+            if amount > 1:
+                for r in self.ext(S.FORECAST_TABLE):
+                    col = F.DMG_SEAT0 + self.seat
+                    if r[F.OWNER_ROW] == who and r[F.AHEAD] == 1 and r[F.HITS] and r[col] >= 0:
+                        r[col] = r[col] * 3 // 4
         p[W.AMOUNT] += amount
         if key == "POISON_POWER":
             self.units[who][R.POISON_NEXT_TURN] += amount
@@ -204,17 +220,34 @@ class Battle(Board):
         spec = next((r for r in self.ext(S.FOE_CALC6_TABLE) if r[0] == who), None)
         phase = int(spec[-1]) if spec is not None else 0
         require(not phase & (S.FoeCalc6Flag.IS_INVULNERABLE | S.FoeCalc6Flag.HARDENED_SHELL_CAPPED))
-        require(not flags & S.FoeCalc5Flag.HAS_SLIPPERY)
+        slip = self.power(who, "SLIPPERY_POWER")
+        require(not flags & S.FoeCalc5Flag.HAS_SLIPPERY or slip is not None)
         require(not any(self.amount(who, x) for x in ("THORNS_POWER", "REFLECT_POWER", "ASLEEP_POWER",
                                                        "SLUMBER_POWER", "INTANGIBLE_POWER")))
         hp = int(target[R.HP])
-        total = max(0, damage) * hits
-        target[R.HP] = max(0, hp - max(0, total - int(target[R.BLOCK])))
-        target[R.BLOCK] = max(0, int(target[R.BLOCK]) - total)
+        if slip is None:
+            total = max(0, damage) * hits
+            target[R.HP] = max(0, hp - max(0, total - int(target[R.BLOCK])))
+            target[R.BLOCK] = max(0, int(target[R.BLOCK]) - total)
+        else:
+            # Calc5 SimulateSlipperyFixedOrder: only a hit through block
+            # consumes a stack. Subsequent hits use their uncapped damage.
+            for _ in range(hits):
+                absorbed = min(int(target[R.BLOCK]), max(0, damage))
+                target[R.BLOCK] -= absorbed
+                lost = damage - absorbed
+                if lost > 0 and slip[W.AMOUNT] > 0:
+                    slip[W.AMOUNT] -= 1
+                    self.touched.add("SLIPPERY_POWER")
+                    lost = 1
+                target[R.HP] = max(0, int(target[R.HP]) - max(0, lost))
+                if not target[R.HP]:
+                    break
         if (phase & S.FoeCalc6Flag.HAS_STUN_THRESHOLD
                 and target[R.HP] <= spec[S.FoeCalc6Col.STUN_THRESHOLD_HP] < hp):
             self.stopped.add(who)
         if not target[R.HP]:
+            require(self.power(who, "INFESTED_POWER") is None)
             require(not phase & (S.FoeCalc6Flag.WOULD_REVIVE_OR_PHASE | S.FoeCalc6Flag.PARTNER_DEATH_ENRAGES))
             require(not flags & (S.FoeCalc5Flag.HAS_EXPLOSIVE | S.FoeCalc5Flag.DIRECT_KILL_DEALS_HP_LOSS))
             target[R.ALIVE] = target[R.HITTABLE] = 0
@@ -354,8 +387,9 @@ class Battle(Board):
         self.me[P.STARS] -= stars
         self.me[P.ENERGY_SPENT_TURN] += cost
         self.me[P.CARDS_PLAYED_TURN] += 1
-        self.me[{"Attack": P.ATTACKS_PLAYED_TURN, "Skill": P.SKILLS_PLAYED_TURN,
-                 "Power": P.POWERS_PLAYED_TURN}[meta["type"]]] += 1
+        if meta["type"] != "Status":
+            self.me[{"Attack": P.ATTACKS_PLAYED_TURN, "Skill": P.SKILLS_PLAYED_TURN,
+                     "Power": P.POWERS_PLAYED_TURN}[meta["type"]]] += 1
         card[C.COUNT] = 0
         self.me[P.HAND_COUNT] -= 1
         values = self.values(card, target)
@@ -385,13 +419,75 @@ class Battle(Board):
         for who in targets:
             shown = self.values(card, who)
             if meta["type"] == "Attack" and count:
-                self.hit(who, shown["CalculatedDamage" if key == "UNLEASH" else "Damage"], count)
+                hits = 1 if key == "DISMANTLE" and not self.amount(who, "VULNERABLE_POWER") else count
+                damage = shown["CalculatedDamage" if key == "UNLEASH" else "Damage"]
+                if self.amount(who, "SLIPPERY_POWER") > 0:
+                    # Target previews already include the first hit's cap.
+                    require(not self.amount(self.owner, "WEAK_POWER") and "Damage" in shown)
+                    damage = self.values(card)["Damage"]
+                    if self.amount(who, "VULNERABLE_POWER"):
+                        damage = damage * 3 // 2
+                self.hit(who, damage, hits)
             if key == "UPPERCUT":
                 self.grant(who, "WEAK_POWER", shown["Power"])
                 self.grant(who, "VULNERABLE_POWER", shown["Power"])
             for var, effect in _EFFECTS.items():
-                if var in shown:
-                    self.grant(who, effect, shown[var])
+                if var in shown and key != "DEMON_FORM":
+                    beneficiary = self.owner if var in ("StrengthPower", "DexterityPower") else who
+                    self.grant(beneficiary, effect, shown[var])
+        if meta["type"] == "Attack" and "ORNAMENTAL_FAN" in self.owned:
+            fan = self.owned["ORNAMENTAL_FAN"]
+            threshold = self.values(fan)["Cards"]
+            require(threshold > 0)
+            fan[S.RelicCol.COUNTER] = int(self.me[P.ATTACKS_PLAYED_TURN]) % threshold
+            if not fan[S.RelicCol.COUNTER]:
+                self.hero[R.BLOCK] += self.values(fan)["Block"]
+            fan[S.RelicCol.STATUS] = self.v.id("enum:RelicStatus", "Active"
+                if fan[S.RelicCol.COUNTER] == threshold - 1 else "Normal")
+        if key == "SETUP_STRIKE":
+            self.grant(self.owner, "SETUP_STRIKE_POWER", values["StrengthPower"])
+        elif key == "PREDATOR":
+            self.grant(self.owner, "DRAW_CARDS_NEXT_TURN_POWER", 2)
+        elif key == "SLIMED":
+            self.draw(1)
+        elif key == "DEMONIC_SHIELD":
+            ally = at(self.units, target)
+            seat = int(ally[R.SEAT])
+            require(0 <= seat < self.src.n_seats and seat != self.seat and ally[R.ALIVE]
+                    and ally[R.KIND] == S.CreatureKind.PLAYER and not self.amount(target, "NO_BLOCK_POWER"))
+            require(self.hero[R.HP] > values["HpLoss"] > 0)
+            self.hero[R.HP] -= values["HpLoss"]
+            self.me[P.HP_LOSS_EVENTS_COMBAT] += 1
+            ally[R.BLOCK] += self.hero[R.BLOCK]
+            self.tables[T.SEATS][seat][P.BLOCK] = ally[R.BLOCK]
+        elif key == "RELAX":
+            self.grant(self.owner, "DRAW_CARDS_NEXT_TURN_POWER", values["Cards"])
+            self.grant(self.owner, "ENERGY_NEXT_TURN_POWER", values["Energy"])
+        elif key == "DEMON_FORM":
+            self.grant(self.owner, "DEMON_FORM_POWER", values["StrengthPower"])
+        elif key == "EXPERTISE":
+            self.draw(values["Cards"])
+            self.grant(self.owner, "RETAIN_HAND_POWER", 1)
+        elif key == "PILLAGE":
+            while self.me[P.HAND_COUNT] < 10:
+                before = len(self.cards)
+                self.draw(1)
+                if len(self.cards) == before or self.info(self.cards[-1])["type"] != "Attack":
+                    break
+        elif key == "FEEL_NO_PAIN":
+            self.grant(self.owner, "FEEL_NO_PAIN_POWER", values["Power"])
+        elif key == "PYRE":
+            self.grant(self.owner, "PYRE_POWER", values["Energy"])
+        elif key == "CALCULATED_GAMBLE":
+            hand = [r for r in self.cards if r[C.SEAT] == self.seat and r[C.ZONE] == Zone.HAND and r[C.COUNT]]
+            for other in hand:
+                require(not other[C.KEYWORD_BITS] & (1 << 5))
+                self.merge(other, Zone.DISCARD)
+                other[C.COUNT] = 0
+            self.me[P.HAND_COUNT] = 0
+            self.draw(len(hand))
+        elif key == "ANGER":
+            self.merge(card, Zone.DISCARD)  # additional copy, before the usual discard
         if key == "VENERATE":
             self.me[P.STARS] += values["Stars"]
             self.me[P.STARS_GAINED_TURN] += values["Stars"]
@@ -405,7 +501,10 @@ class Battle(Board):
             card[C.HAND_FLAGS] = 0
             self.pending_discard = card[C.CARD_ID]
         elif meta["type"] != "Power":
-            self.merge(card, Zone.EXHAUST if card[C.KEYWORD_BITS] & 1 else Zone.DISCARD)
+            exhausted = bool(card[C.KEYWORD_BITS] & 1)
+            self.merge(card, Zone.EXHAUST if exhausted else Zone.DISCARD)
+            if exhausted:
+                self.hero[R.BLOCK] += self.amount(self.owner, "FEEL_NO_PAIN_POWER")
 
     def potion(self, a):
         require(a[A.SRC_TABLE] == T.POTIONS)
@@ -419,13 +518,47 @@ class Battle(Board):
                                         | S.PotCalcFlag.GRANTS_EXTRA_TURN | S.PotCalcFlag.GRANTS_UTILITY_BUFF
                                         | S.PotCalcFlag.GRANTS_INTANGIBLE | S.PotCalcFlag.GRANTS_BUFFER))
             target = int(a[A.TGT_ROW])
-            require(target in (-1, self.owner, *self.enemies) and not row[k.AUX_AMT])
-            require(np.any(row[k.DMG_SINGLE:k.AUX_AMT] > 0))
-            if row[k.DMG_SINGLE] > 0:
-                self.hit(target, int(row[k.DMG_SINGLE]))
-            if row[k.DMG_AOE] > 0:
-                for who in self.enemies:
-                    self.hit(who, int(row[k.DMG_AOE]))
+            require(not row[k.AUX_AMT] and np.any(row[k.DMG_SINGLE:k.AUX_AMT] > 0))
+            if target not in (-1, self.owner, *self.enemies):
+                # PotCalc describes the effect; the action identifies the actual
+                # recipient. Never spend an ally's potion or inspect their piles.
+                unit = at(self.units, target)
+                require(unit[R.KIND] == S.CreatureKind.PLAYER and unit[R.ALIVE])
+                ally = at(self.tables[T.SEATS], unit[R.SEAT])
+                require(ally[P.CREATURE_ROW] == target and ally[P.ALIVE])
+                key = name(self.v, "potion", p[S.PotionCol.POTION_ID])
+                if key == "BLOCK_POTION":
+                    require(row[k.BLOCK_GAIN] > 0 and not self.amount(target, "NO_BLOCK_POWER"))
+                    unit[R.BLOCK] += row[k.BLOCK_GAIN]
+                    ally[P.BLOCK] = unit[R.BLOCK]
+                elif key == "ENERGY_POTION":
+                    require(row[k.ENERGY_GAIN] > 0 and not ally[P.READY_TO_END_TURN])
+                    ally[P.ENERGY] += row[k.ENERGY_GAIN]
+                else:
+                    raise Unsupported()
+                self.tables[T.POTIONS].pop(int(a[A.SRC_ROW]))
+                return
+            if row[k.DMG_SINGLE] > 0 or row[k.DMG_AOE] > 0:
+                # Calc5 reports a maximum single hit AND a sum for the
+                # same potion. Never apply both or repeat the sum per foe.
+                key = name(self.v, "potion", p[S.PotionCol.POTION_ID])
+                if key == "EXPLOSIVE_AMPOULE":
+                    targets = [who for who in self.enemies if self.units[who][R.HITTABLE]]
+                else:
+                    require(key in ("FIRE_POTION", "POTION_SHAPED_ROCK") and target in self.enemies)
+                    targets = [target]
+                damage = int(self.values(p)["Damage"])
+                require(damage > 0 and targets)
+                amounts = [min(damage, int(self.units[who][R.BLOCK]) + 1)
+                           if self.amount(who, "SLIPPERY_POWER") else damage for who in targets]
+                if key == "EXPLOSIVE_AMPOULE":
+                    require(sum(amounts) == row[k.DMG_AOE] and max(amounts) == row[k.DMG_SINGLE])
+                elif target == row[k.BEST_TARGET_ROW]:
+                    require(amounts[0] == row[k.DMG_SINGLE])
+                else:
+                    require(amounts[0] <= row[k.DMG_SINGLE])
+                for who in targets:
+                    self.hit(who, damage)
             self.hero[R.BLOCK] += max(0, row[k.BLOCK_GAIN])
             self.hero[R.HP] = min(self.hero[R.MAX_HP], self.hero[R.HP] + max(0, row[k.HEAL_GAIN]))
             self.me[P.ENERGY] += max(0, row[k.ENERGY_GAIN])
@@ -439,6 +572,25 @@ class Battle(Board):
                     self.grant(who, power, int(row[col]))
         self.tables[T.POTIONS].pop(int(a[A.SRC_ROW]))
 
+    def toxic_damage(self):
+        toxic = self.v.id("card", "TOXIC")
+        return sum(self.values(r)["Damage"] for r in self.cards if r[C.ZONE] == Zone.HAND
+                   and r[C.SEAT] == self.seat and r[C.CARD_ID] == toxic and r[C.COUNT])
+
+    def passive_block(self, block):
+        amount = self.amount(self.owner, "PLATING_POWER")
+        if not block:
+            for key in ("ORICHALCUM", "FAKE_ORICHALCUM"):
+                if key in self.owned:
+                    amount += int(self.values(self.owned[key])["Block"])
+        return amount
+
+    def projected_end_block(self, before):
+        # The local encoder already includes passive block. Only apply its
+        # change, e.g. gaining four block disables six from Orichalcum.
+        diff = self.passive_block(self.hero[R.BLOCK]) - self.passive_block(before[U.BLOCK])
+        return max(0, int(before[U.END_BLOCK]) + diff)
+
     def loss(self):
         if self.turn is None or self.turn[U.FLAGS] & (S.TurnFlag.UNKNOWN_INCOMING | S.TurnFlag.CAPPED):
             return None
@@ -447,13 +599,14 @@ class Battle(Board):
             return None
         original = self.src.turn
         before = next(x for x in original if x[0] == self.owner)
-        if now == self.old_incoming and before[U.BLOCK] == self.hero[R.BLOCK]:
+        end_delta = self.toxic_damage() - self.starting_toxic
+        if now == self.old_incoming and before[U.BLOCK] == self.hero[R.BLOCK] and not end_delta:
             return self.starting_loss
         # Non-linear damage reducers and redirects require engine resolution.
         if before[U.FLAGS] & S.TurnFlag.REDUCED:
             return None
         raw = max(0, int(before[U.INCOMING]) + now - self.old_incoming)
-        return max(0, raw + int(before[U.END_DMG]) - int(before[U.END_BLOCK])
+        return max(0, raw + max(0, int(before[U.END_DMG]) + end_delta) - self.projected_end_block(before)
                    - int(self.hero[R.BLOCK])) + int(before[U.END_LOSS])
 
     def enemy_move(self, who, selected):
@@ -467,12 +620,60 @@ class Battle(Board):
         shown = [r for r in self.tables[T.INTENTS] if r[I.OWNER_ROW] == who]
         intents = tuple(name(self.v, "enum:IntentType", r[I.INTENT_TYPE]) for r in shown)
         require(intents)
+        standard_duo_a10 = (self.g[G.ASCENSION] == 10 and self.src.n_seats == 2
+                            and name(self.v, "enum:GameMode", self.g[G.GAME_MODE]) == "Standard")
+        if intents == ("Attack",) and standard_duo_a10:
+            model = self.v.name("monster", int(enemy[R.MODEL_ID]))
+            if model in ("BYRDONIS", "VANTOM"):
+                # Public A10 base hits observed across successive rounds. A
+                # forecast can reflect Weak even on its final turn, or omit
+                # a stack applied on a simulated path.
+                nxt = selected[0]
+                move = int(nxt[F.SHOWN_ORD]), int(nxt[F.MOVE_ORD])
+                require(nxt[F.CLASS] == S.ForecastClass.FIXED and nxt[F.PROB] == S.FORECAST_PROB_ONE
+                        and nxt[F.INTENT_TYPE] == self.v.id("enum:IntentType", "Attack"))
+                if model == "BYRDONIS":
+                    require(len(selected) == 1 and move in ((0, 1), (1, 0)))
+                    base, hits = (4, 3) if move == (0, 1) else (19, 1)
+                    gain = self.amount(who, "TERRITORIAL_POWER")
+                    require(gain > 0)
+                else:
+                    require(move in ((0, 1), (1, 2)))
+                    base, hits = (7, 2) if move == (0, 1) else (30, 1)
+                    gain = 0
+                require(nxt[F.HITS] == hits)
+                self.strength_after_buff(who, nxt, base, gain)
+                return
+        if self.amount(who, "TERRITORIAL_POWER"):
+            raise Unsupported()
         if all(i in ("Attack", "Stun") for i in intents):
             return
 
-        # Nibbit (v0.115.0). Require both the visible icons and the public
-        # move IDs. Never apply these amounts to generic Defend/Buff icons.
-        require(name(self.v, "monster", enemy[R.MODEL_ID]) == "NIBBIT"
+        monster = name(self.v, "monster", enemy[R.MODEL_ID])
+        if monster in ("LEAF_SLIME_S", "LEAF_SLIME_M") and intents == ("StatusCard",):
+            # Only these two moves are known to send Slimed to the discard pile.
+            require(name(self.v, "enum:GameMode", self.g[G.GAME_MODE]) == "Standard")
+            self.add_status("SLIMED", int(shown[0][I.CARD_COUNT]))
+            return
+
+        if monster == "VANTOM":
+            # Standard A10, two players, v0.115.0. Match the public move
+            # transition as well as the icons. Other variants stay unknown.
+            require(standard_duo_a10 and len(selected) == 1 and selected[0][F.CLASS] == S.ForecastClass.FIXED
+                    and selected[0][F.PROB] == S.FORECAST_PROB_ONE)
+            nxt = selected[0]
+            move = int(nxt[F.SHOWN_ORD]), int(nxt[F.MOVE_ORD])
+            if intents == ("Attack", "StatusCard") and move == (2, 3):
+                require(shown[0][I.HITS] == 1 and nxt[F.INTENT_TYPE] == self.v.id("enum:IntentType", "Buff"))
+                self.add_status("WOUND", int(shown[1][I.CARD_COUNT]))
+                return
+            require(intents == ("Buff",) and move == (3, 0) and nxt[F.HITS] == 1
+                    and nxt[F.INTENT_TYPE] == self.v.id("enum:IntentType", "Attack"))
+            self.strength_after_buff(who, nxt, 8, 2)
+            return
+
+        # Nibbit (v0.115.0). Match visible icons AND the public move IDs.
+        require(monster == "NIBBIT"
                 and name(self.v, "enum:GameMode", self.g[G.GAME_MODE]) == "Standard"
                 and len(selected) == 1)
         nxt = selected[0]
@@ -490,9 +691,24 @@ class Battle(Board):
         # Hiss precedes Butt. Validate the unbuffed preview before changing
         # it, including when an existing Weak stack expires on this turn.
         require(intents == ("Buff",) and move == (3, 1) and next_type == "Attack" and nxt[F.HITS] == 1)
+        self.strength_after_buff(who, nxt, 13 if asc >= 9 else 12, 3 if asc >= 9 else 2)
+
+    def add_status(self, key, count):
+        require(0 < count <= 10)
+        card = np.zeros(len(C), dtype='<i4')
+        card[C.CARD_ID] = self.v.id("card", key)
+        require(card[C.CARD_ID] > 1)
+        info = self.info(card)
+        require(info["type"] == "Status")
+        card[C.ENERGY_COST], card[C.STAR_COST] = info["energy_cost"], info["star_cost"]
+        card[C.KEYWORD_BITS] = sum({"Exhaust": 1, "Unplayable": 8}[k] for k in info["keywords"])
+        card[C.ENCHANT_AMOUNT] = -1
+        for _ in range(count):
+            self.merge(card, Zone.DISCARD)
+
+    def strength_after_buff(self, who, nxt, base, gain):
         weak = self.amount(who, "WEAK_POWER")
-        before = (13 if asc >= 9 else 12) + self.amount(who, "STRENGTH_POWER")
-        gain = 3 if asc >= 9 else 2
+        before = base + self.amount(who, "STRENGTH_POWER")
         require(before > 0)
         for seat in range(self.src.n_seats):
             col = F.DMG_SEAT0 + seat
@@ -500,8 +716,9 @@ class Battle(Board):
                 continue
             require(nxt[col] == before or (weak > 0 and nxt[col] == before * 3 // 4))
             nxt[col] = (before + gain) * 3 // 4 if weak > 1 else before + gain
-        self.grant(who, "STRENGTH_POWER", gain)
-        self.power(who, "STRENGTH_POWER")[W.APPLIER_ROW] = who
+        if gain:
+            self.grant(who, "STRENGTH_POWER", gain)
+            self.power(who, "STRENGTH_POWER")[W.APPLIER_ROW] = who
 
     def advance(self):
         # Stop after the following player draw. No joint path is inferred
@@ -515,7 +732,7 @@ class Battle(Board):
         require(not self.tables[T.ORBS] and not self.tables[T.ARROWS])
         require(not (self.relics & {"RUNIC_PYRAMID", "ICE_CREAM", "SNECKO_EYE"}))
         require(not any(self.amount(self.owner, x) for x in
-                        ("BARRICADE_POWER", "BLUR_POWER", "RETAIN_HAND_POWER", "CORRUPTION_POWER")))
+                        ("BARRICADE_POWER", "BLUR_POWER", "CORRUPTION_POWER")))
         require(not self.power_unknown())
         groups = forecast(self.src, self.v, 1)
         rng = random.Random(self.seed ^ 0xAAC0)
@@ -529,6 +746,7 @@ class Battle(Board):
             selected = [r.copy() for r in selected]
             self.enemy_move(who, selected)
             if enemy[R.POISON_NEXT_TURN] > 0:
+                require(not self.amount(who, "SLIPPERY_POWER"))
                 enemy[R.HP] -= enemy[R.POISON_NEXT_TURN]
                 require(enemy[R.HP] > 0)
                 enemy[R.POISON_NEXT_TURN] -= 1
@@ -537,8 +755,6 @@ class Battle(Board):
                 new[I.FLAGS] &= int(S.IntentFlag.HAS_TIP)
                 if new[I.HITS] > 0:
                     require(new[I.DMG_SEAT0 + self.seat] >= 0)
-                    if self.amount(who, "WEAK_POWER") > 1 and "WEAK_POWER" in self.touched:
-                        new[I.DMG_SEAT0 + self.seat] = new[I.DMG_SEAT0 + self.seat] * 3 // 4
                 next_intents.append(new)
         self.tables[T.INTENTS] = next_intents
         self.clear(S.FORECAST_TABLE, S.PUB_FOE_PASSIVE_TABLE, S.FOE_CALC5_TABLE, S.FOE_CALC6_TABLE,
@@ -553,19 +769,56 @@ class Battle(Board):
         self.me[P.TURN_NUMBER] += 1
         self.me[P.CARDS_PLAYED_TURN:P.HP_LOSS_EVENTS_COMBAT] = 0
         self.me[P.HP_LOSS_EVENTS_COMBAT] += int(loss > 0)
-        self.me[P.ENERGY] = self.me[P.MAX_ENERGY]
+        self.me[P.ENERGY] = (self.me[P.MAX_ENERGY] + self.amount(self.owner, "PYRE_POWER")
+                             + self.amount(self.owner, "ENERGY_NEXT_TURN_POWER"))
         for r in list(self.cards):
             if r[C.SEAT] == self.seat and r[C.ZONE] == Zone.HAND:
-                require(not self.info(r)["has_turn_end_in_hand_effect"])
-                if r[C.KEYWORD_BITS] & (1 << 4):
+                require(not self.info(r)["has_turn_end_in_hand_effect"] or r[C.CARD_ID] == self.v.id("card", "TOXIC"))
+                if not r[C.KEYWORD_BITS] & 2 and (r[C.KEYWORD_BITS] & (1 << 4)
+                                                   or self.amount(self.owner, "RETAIN_HAND_POWER")):
                     continue
                 r[C.COUNT] = 0
                 self.me[P.HAND_COUNT] -= 1
                 self.merge(r, Zone.EXHAUST if r[C.KEYWORD_BITS] & 2 else Zone.DISCARD)
-        self.draw(5)
+        # Expire public effects for every seat so all role views agree.
+        # Only this view's hand is drawn; Joint.advance merges the other hands' counts.
+        extra = self.amount(self.owner, "DRAW_CARDS_NEXT_TURN_POWER")
+        for player in self.tables[T.SEATS]:
+            owner = int(player[P.CREATURE_ROW])
+            plating = self.power(owner, "PLATING_POWER")
+            if plating is not None:
+                decrement = int(self.values(plating)["Decrement"])
+                require(decrement >= 0)
+                plating[W.AMOUNT] = max(0, plating[W.AMOUNT] - decrement)
+            retain = self.power(owner, "RETAIN_HAND_POWER")
+            if retain is not None:
+                retain[W.AMOUNT] -= 1
+            temporary = self.power(owner, "SETUP_STRIKE_POWER")
+            if temporary is not None:
+                strength = self.power(owner, "STRENGTH_POWER")
+                require(strength is not None and temporary[W.AMOUNT] > 0)
+                strength[W.AMOUNT] -= temporary[W.AMOUNT]
+                temporary[W.AMOUNT] = 0
+            for key in ("DRAW_CARDS_NEXT_TURN_POWER", "ENERGY_NEXT_TURN_POWER"):
+                bonus = self.power(owner, key)
+                if bonus is not None:
+                    require(bonus[W.AMOUNT] >= 0)
+                    bonus[W.AMOUNT] = 0
+            gain = self.amount(owner, "DEMON_FORM_POWER")
+            if gain:
+                self.grant(owner, "STRENGTH_POWER", gain)
+                self.power(owner, "STRENGTH_POWER")[W.APPLIER_ROW] = owner
+        for relic in self.tables[T.RELICS]:
+            if relic[S.RelicCol.RELIC_ID] == self.v.id("relic", "ORNAMENTAL_FAN"):
+                relic[S.RelicCol.COUNTER] = 0
+                relic[S.RelicCol.STATUS] = self.v.id("enum:RelicStatus", "Normal")
+        self.draw(5 + extra)
 
     def power_unknown(self):
-        simple = {"STRENGTH_POWER", "DEXTERITY_POWER", "ARTIFACT_POWER", "VULNERABLE_POWER",
+        simple = {"STRENGTH_POWER", "DEXTERITY_POWER", "ARTIFACT_POWER",
+                  "SETUP_STRIKE_POWER", "DRAW_CARDS_NEXT_TURN_POWER", "PYRE_POWER", "SLIPPERY_POWER",
+                  "FEEL_NO_PAIN_POWER", "RETAIN_HAND_POWER", "PLATING_POWER",
+                  "ENERGY_NEXT_TURN_POWER", "DEMON_FORM_POWER", "TERRITORIAL_POWER", "VULNERABLE_POWER",
                   "WEAK_POWER", "POISON_POWER"}
         for p in self.powers:
             key = name(self.v, "power", p[W.POWER_ID])
@@ -576,7 +829,14 @@ class Battle(Board):
 
     def rebuild(self):
         self.me[P.HP], self.me[P.BLOCK] = self.hero[R.HP], self.hero[R.BLOCK]
-        self.powers[:] = sorted((r for r in self.powers if r[W.AMOUNT]), key=lambda r: r[W.OWNER_ROW])
+        # A zero stack on a persistent effect (e.g. Infested) does not
+        # remove it. Only drop powers whose expiry we actually simulated.
+        expires = {"STRENGTH_POWER", "DEXTERITY_POWER", "WEAK_POWER", "VULNERABLE_POWER",
+                   "ARTIFACT_POWER", "POISON_POWER", "SLIPPERY_POWER", "SETUP_STRIKE_POWER",
+                   "DRAW_CARDS_NEXT_TURN_POWER", "ENERGY_NEXT_TURN_POWER", "PLATING_POWER", "RETAIN_HAND_POWER"}
+        self.powers[:] = sorted((r for r in self.powers if r[W.AMOUNT]
+                                 or name(self.v, "power", r[W.POWER_ID]) not in expires),
+                                key=lambda r: r[W.OWNER_ROW])
         for i, unit in enumerate(self.units):
             for t, off, count in ((T.POWERS, R.POWER_OFF, R.POWER_CNT), (T.INTENTS, R.INTENT_OFF, R.INTENT_CNT)):
                 rows = [j for j, r in enumerate(self.tables[t]) if r[0] == i]
@@ -597,13 +857,23 @@ class Battle(Board):
             meta = self.info(r)
             r[C.POS] = pos
             pos += 1
+            stomp = r[C.CARD_ID] == self.v.id("card", "STOMP")
+            if stomp:
+                require(not (r[C.ENCHANT_ID] or r[C.AFFLICTION_ID] or r[C.COST_FLAGS]))
+                initial = int(meta["energy_cost"])
+                r[C.ENERGY_COST] = max(0, initial - self.me[P.ATTACKS_PLAYED_TURN])
             cost = int(r[C.ENERGY_COST])
             affordable = (cost <= self.me[P.ENERGY] or r[C.COST_FLAGS] & S.CostFlag.COSTS_X)
             can = (affordable and r[C.STAR_COST] <= self.me[P.STARS] and not r[C.KEYWORD_BITS] & (1 << 3)
                    and not r[C.UNPLAYABLE_REASON] & ~int(16 | 32))
             r[C.HAND_FLAGS] = int(bool(can))
+            if r[C.KEYWORD_BITS] & (1 << 3):
+                r[C.HAND_FLAGS] |= int(S.HandFlag.UNPLAYABLE_ICON)
+                r[C.UNPLAYABLE_REASON] |= 2
             r[C.ENERGY_COST_COLOR] = self.v.id("enum:CardCostColor",
                                                 "Unmodified" if affordable else "InsufficientResources")
+            if stomp and cost < initial and affordable:
+                r[C.ENERGY_COST_COLOR] = self.v.id("enum:CardCostColor", "Decreased")
             r[C.STAR_COST_COLOR] = self.v.id("enum:CardCostColor", "Unmodified")
             r[C.UNPLAYABLE_REASON] = 0 if can else (16 if not affordable else r[C.UNPLAYABLE_REASON])
             if not can:
@@ -613,12 +883,17 @@ class Battle(Board):
             if original and not self.end:
                 self.actions.extend(x.copy() for x in original if x[A.TGT_ROW] < 0
                                     or at(self.units, x[A.TGT_ROW])[R.ALIVE])
+            elif r[C.CARD_ID] == self.v.id("card", "DEMONIC_SHIELD"):
+                self.actions.extend(action(Verb.PLAY_CARD, self.seat, T.CARDS, i, j)
+                                    for j, ally in enumerate(self.units)
+                                    if j != self.owner and ally[R.KIND] == S.CreatureKind.PLAYER and ally[R.ALIVE])
             elif meta["target_type"] in ("AnyEnemy", "Self", "None", "AllEnemies", "RandomEnemy"):
                 targets = live if meta["target_type"] == "AnyEnemy" else [-1]
                 self.actions.extend(action(Verb.PLAY_CARD, self.seat, T.CARDS, i, who) for who in targets)
             else:
                 raise Unsupported()
-            if self.end or self.touched & {"VULNERABLE_POWER", "STRENGTH_POWER", "DEXTERITY_POWER"}:
+            if (self.end or r[C.CARD_ID] == self.v.id("card", "DEMONIC_SHIELD")
+                    or self.touched & {"VULNERABLE_POWER", "STRENGTH_POWER", "DEXTERITY_POWER", "SLIPPERY_POWER"}):
                 self.refresh_previews(r, live)
         for a in self.root_actions:
             if a[A.SRC_TABLE] != T.POTIONS or a[A.VERB] not in (Verb.USE_POTION, Verb.DISCARD_POTION):
@@ -637,12 +912,22 @@ class Battle(Board):
         for r in list(values):
             key = name(self.v, "var_name", r[V.VAR_ID])
             if key == "Damage":
-                r[V.SHOWN] = max(0, int(r[V.ENCHANTED]) + self.amount(self.owner, "STRENGTH_POWER"))
+                extra = 0
+                if "STRIKE_DUMMY" in self.owned and "Strike" in self.info(card)["tags"]:
+                    extra = int(self.values(self.owned["STRIKE_DUMMY"])["ExtraDamage"])
+                r[V.SHOWN] = max(0, int(r[V.ENCHANTED]) + self.amount(self.owner, "STRENGTH_POWER") + extra)
                 for target in live:
+                    damage = r[V.SHOWN]
                     if self.amount(target, "VULNERABLE_POWER") > 0:
+                        damage = damage * 3 // 2
+                    if self.amount(target, "SLIPPERY_POWER"):
+                        damage = min(damage, self.units[target][R.BLOCK] + 1)
+                    if damage != r[V.SHOWN]:
                         x = r.copy()
-                        x[V.TARGET_ROW], x[V.SHOWN] = target, r[V.SHOWN] * 3 // 2
+                        x[V.TARGET_ROW], x[V.SHOWN] = target, damage
                         values.append(x)
+            elif key == "CalculatedBlock" and card[C.CARD_ID] == self.v.id("card", "DEMONIC_SHIELD"):
+                r[V.SHOWN] = self.hero[R.BLOCK]
             elif key == "Block":
                 r[V.SHOWN] = max(0, int(r[V.ENCHANTED]) + self.amount(self.owner, "DEXTERITY_POWER"))
 
@@ -653,6 +938,10 @@ class Battle(Board):
         # this smaller hand already reaches a kill or a stun.
         self.clear(S.TURN_CALC6_TABLE)
         for calc in self.ext(S.FOE_CALC5_TABLE):
+            if calc[-1] & S.FoeCalc5Flag.HAS_SLIPPERY:
+                calc[S.FoeCalc5Col.SLIPPERY_AMT] = self.amount(calc[0], "SLIPPERY_POWER")
+                if not calc[S.FoeCalc5Col.SLIPPERY_AMT]:
+                    calc[-1] &= ~int(S.FoeCalc5Flag.HAS_SLIPPERY)
             calc[2:4] = 0
             calc[-1] &= ~int(S.FoeCalc5Flag.CAN_STRIP_ALL_SLIPPERY)
         for calc in self.ext(S.FOE_CALC6R6_TABLE):
@@ -660,7 +949,11 @@ class Battle(Board):
             calc[-1] &= int(S.FoeCalc6r6Flag.HAS_FLUTTER | S.FoeCalc6r6Flag.HAS_TENDER)
         if self.stopped:
             self.tables[T.INTENTS] = [r for r in self.tables[T.INTENTS] if r[0] not in self.stopped]
-            self.clear(S.FORECAST_TABLE)
+            # Keep public moves for surviving monsters. The stunned or
+            # defeated owner's forecast alone is invalidated.
+            if S.FORECAST_TABLE in self.extra:
+                rows = self.extra[S.FORECAST_TABLE]
+                self.extra[S.FORECAST_TABLE] = rows[~np.isin(rows[:, F.OWNER_ROW], list(self.stopped))]
             for who in sorted(self.stopped):
                 if self.units[who][R.ALIVE]:
                     self.tables[T.INTENTS].append(np.asarray([
@@ -706,7 +999,12 @@ class Battle(Board):
             now = self.incoming()
             if self.end:
                 self.turn[U.END_BLOCK:U.FLAGS + 1] = 0
-                loss = now
+                self.turn[U.END_BLOCK] = self.passive_block(self.hero[R.BLOCK])
+                self.turn[U.END_DMG] = self.toxic_damage()
+                loss = None if now is None else max(0, now + self.turn[U.END_DMG] - self.turn[U.END_BLOCK])
+            else:
+                self.turn[U.END_DMG] = max(0, self.turn[U.END_DMG] + self.toxic_damage() - self.starting_toxic)
+                self.turn[U.END_BLOCK] = self.projected_end_block(self.turn)
             if now is not None and self.old_incoming is not None:
                 self.turn[U.INCOMING] = now if self.end else max(0, self.turn[U.INCOMING] + now - self.old_incoming)
             self.turn[U.HP], self.turn[U.BLOCK] = self.me[P.HP], self.me[P.BLOCK]

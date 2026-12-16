@@ -82,6 +82,8 @@ def sample_view(source, deck, model, seat, scenario):
     turn[0, U.HP_LOSS_NOW] = max(0, incoming - player[P.BLOCK])
     b.clear(S.TURN_CALC6_TABLE, S.PUB_RUN_TABLE, S.CALC6R6_RUN_TABLE)
     view = Battle(b.finish(), model.vocab, model.catalog, scenario)
+    view.turn[U.END_BLOCK] = view.passive_block(view.hero[R.BLOCK])
+    view.starting_loss = max(0, incoming - view.hero[R.BLOCK] - view.turn[U.END_BLOCK])
     view.touched.add("STRENGTH_POWER")  # recompute printed attack/block previews
     view.rebuild()
     return view.finish()
@@ -107,11 +109,17 @@ def synchronize(frame, latest, model, scenario):
     b.powers[:] = [_transfer(b, other, p) for p in other.tables[T.POWERS]]
     for p in b.powers:
         p[W.VISIBLE_MASK] = 1 << b.seat
+    for dst, src in zip(b.tables[T.RELICS], other.tables[T.RELICS]):
+        require(np.array_equal(dst[:4], src[:4]))
+        dst[S.RelicCol.COUNTER:S.RelicCol.STATUS + 1] = src[S.RelicCol.COUNTER:S.RelicCol.STATUS + 1]
     b.tables[T.POTIONS] = [_transfer(b, other, p) for p in other.tables[T.POTIONS]]
     b.tables[T.INTENTS] = [r.copy() for r in other.tables[T.INTENTS]]
-    for r in b.tables[T.INTENTS]:
-        r[I.DMG_SEAT0 + b.seat] = r[I.DMG_SEAT0 + active]
-        r[I.DMG_SEAT0 + active] = -1
+    if S.FORECAST_TABLE in other.extra:
+        b.extra[S.FORECAST_TABLE] = other.extra[S.FORECAST_TABLE].copy()
+    for rows in (b.tables[T.INTENTS], b.ext(S.FORECAST_TABLE)):
+        for r in rows:
+            r[I.DMG_SEAT0 + b.seat] = r[I.DMG_SEAT0 + active]
+            r[I.DMG_SEAT0 + active] = -1
     b.touched.add("VULNERABLE_POWER")
     b.rebuild()
     if b.me[P.READY_TO_END_TURN]:
@@ -146,6 +154,8 @@ class Joint:
                                       and not src.table(T.SEATS)[i, P.READY_TO_END_TURN]]
         require(len(self.actors) > 1 and public(overview) and overview.kind == Kind.MAP
                 and src.kind == Kind.COMBAT and not job.report["hazards"]
+                # A public deck does not include the ally's own sandpit clock.
+                and "sandpit" not in job.report
                 and src.n_seats == overview.n_seats and not overview.gvals[G.IN_COMBAT]
                 and src.vocab_hash == overview.vocab_hash and src.n_seats == len(models)
                 and np.all(overview.table(T.CARDS)[:, C.ZONE] == Zone.DECK)

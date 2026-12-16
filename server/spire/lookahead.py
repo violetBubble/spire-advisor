@@ -57,6 +57,14 @@ class Lookahead:
         if self.combat:
             self.report["intents"] = outlook(source, model.vocab)
             self.report["hazards"] = public_hazards(source)
+            # The Insatiable exposes a different timer to each player, even
+            # though the power belongs to the same monster in both views.
+            sandpit = model.vocab.id("power", "SANDPIT_POWER")
+            if sandpit > 1:
+                timers = [int(r[S.PowerCol.AMOUNT]) for r in source.table(S.Table.POWERS)
+                          if r[S.PowerCol.POWER_ID] == sandpit and r[S.PowerCol.AMOUNT] > 0]
+                if timers:
+                    self.report["sandpit"] = min(timers)
             me = source.table(S.Table.SEATS)[source.gvals[S.G.ACTING_SEAT]]
             if source.turn is not None:
                 for r in source.turn:

@@ -26,7 +26,7 @@
 
 ## Model lookahead / 模型分支推演
 
-**v1.9.0-coop.12** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
+**v1.9.0-coop.13** · 游戏版本 **v0.115.0**。一起更新 Mod 和配套推理服务，沿用现有角色权重。F11 选择推演模式，F7 展开估值。单人和联机均可使用。旧服务不支持推演时，仍可使用原推荐。
 
 | F11 模式 | 战斗预算 | 局外预算 | 单席战斗最多连续决策 / 抽样组 |
 |---|---:|---:|---:|
@@ -35,6 +35,7 @@
 | 均衡 Balanced（默认） | 500 ms | 1500 ms | 7 / 4 |
 | 深入 Deep | 2000 ms | 5000 ms | 12 / 16 |
 
+- **A10 双人战斗** 推演补充了部分敌人强化、塞牌、多段攻击、跨席位给药和回合结束效果。遇到流沙时，F7 只显示本人倒计时，无法确认队友倒计时就跳过联合推演。可用[双人实测与回放工具](docs/coop-benchmark.md)复查覆盖范围。
 - **纯建议模式** 在 F11 打开「纯建议」会停止自动操作，锁定 F9、F10 和自动重开。建议、高亮、团队分配与推演仍可看，已提交给游戏的动作仍会结算。关闭纯建议后需要手动重新启用自动操作。
 - **如何开启** 在 F11 选择「均衡」或「深入」，再开启「战斗树搜索（实验）」。默认关闭，切换后从下一次推理请求生效。快速模式只做一次抽样，仅供查看。战斗中的 F9、高亮和主列表保留上游推荐。树搜索最终选出不同动作时，面板会并列显示「模型首选」和「F10 树搜索」。联机路线和共享宝箱分配独立生效。队友疗愈默认关闭。
 - **单席搜索何时改选** 每组假设覆盖所有合法起手，后续用 PUCT 树搜索，模型策略引导探索，在下一回合抽牌后用同一角色模型的 P(Win) 估值回传。至少两组完整比较且估值向量有差异，候选的平均估值最高，并在每组按显示精度都并列或独占第一、严格超过原推荐，才可能改选。没有给攻击、防御、结束回合或任何牌额外加减分。
@@ -63,9 +64,9 @@
 
 ## Co-op Advisor / 联机顾问
 
-The co-op build **v1.9.0-coop.12** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
+The co-op build **v1.9.0-coop.13** targets Slay the Spire 2 **v0.115.0**. The host or guest can install it independently. Update the mod and its bundled server together. You can keep your existing weights.
 
-联机版 **v1.9.0-coop.12** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
+联机版 **v1.9.0-coop.13** 适配 **v0.115.0**。需要建议的房主或队员安装即可。请同时更新 Mod 和配套推理服务，原有权重可沿用。
 
 - **Team win** averages one estimate per supported seat on a shared view of the map, decks, relics, HP, potions and gold. Each role uses its matching checkpoint. Current hands, private choices and tactical combat state are excluded. This is a run-level estimate with no co-op calibration. Spectators keep receiving estimates while a teammate is alive. Death and revival trigger a fresh evaluation. The last model mean stays visible while the new request is pending. The local character model still chooses actions.
 - **团队胜率**按席位等权平均。每个席位由对应角色的模型根据公开地图、牌组、遗物、血量、药水和金币估算。重复角色也分席位计算。这里估的是整局通关前景，不计手牌、私人选项和本回合攻防，尚未用联机样本校准。出牌仍由本机角色模型负责。

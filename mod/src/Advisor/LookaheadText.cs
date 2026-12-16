@@ -26,6 +26,7 @@ internal static class LookaheadText
         "enrage" => zh ? "同伴死亡激怒" : "Partner enrage",
         "intangible" => zh ? "下回合无实体" : "Intangible next turn",
         "explosive" => zh ? "爆炸或蒸汽喷发" : "Explosion or steam eruption",
+        "sandpit" => zh ? "流沙即将致命" : "Lethal sandpit",
         "deathblow" => zh ? "致命意图" : "Death blow",
         _ => key,
     };
@@ -90,7 +91,10 @@ internal static class LookaheadText
         {
             string next = string.Join(" → ", intents.Select(item => Intent(item, zh)));
             summary += (zh ? " · 敌方 " : " · Enemy ") + next;
-            if (report["pass_loss"] is JsonValue loss)
+            if (report["sandpit"] is JsonValue timer)
+                summary += zh ? $" · 本人流沙剩余 {timer} 回合" : $" · Your sandpit timer {timer}";
+            if (report["pass_loss"] is JsonValue loss &&
+                (report["hazards"] as JsonArray)?.Any(w => (string?)w == "sandpit") != true)
                 summary += zh ? $" · 结束掉血 {loss}" : $" · Pass −{loss} HP";
         }
         else if (rows.Count > 0)

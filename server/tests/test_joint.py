@@ -98,6 +98,19 @@ class JointTests(unittest.TestCase):
             self.assertNotIn("choice", result.get("search", {}))
         self.fail("joint report did not terminate")
 
+    def test_sandpit_clock_is_local_only(self):
+        from spire.battle import public_hazards
+        for remaining in (4, 2):
+            self.t.powers = [(2, self.t.vocab.id("power", "SANDPIT_POWER"), remaining)]
+            job = Lookahead(self.models[1], self.t.frame(), self.actions, "balanced", search=True)
+            self.assertEqual(job.report["sandpit"], remaining)
+            with self.assertRaises(Unsupported):
+                Joint(job, self.overview(), self.models, True)
+        flags = S.FoeCalc5Col.FLAGS
+        row = np.zeros(len(S.FoeCalc5Col), dtype=np.int32)
+        row[flags] = S.FoeCalc5Flag.IS_SANDPIT_LETHAL_NEXT_TURN
+        self.assertEqual(public_hazards(SimpleNamespace(foe_calc5=[row], foe_calc6=None)), ["sandpit"])
+
     def test_role_separation_reaction_and_synchronized_next_turn(self):
         j = self.job()
         source = bytes(j.job.source.payload)
