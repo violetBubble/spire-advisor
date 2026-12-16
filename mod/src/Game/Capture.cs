@@ -59,7 +59,21 @@ public sealed class SelectionPrompt
     internal CardSelectEntry AwaitingInner;
     internal CardSelectEntry AwaitingInner2;
 
-    public bool IsOpen => Task != null && !Task.IsCompleted;
+    // Hand/pile commands can be cancelled when combat ends before their
+    // choice is shown. The engine Task can then outlive the combat.
+    // Track only those prompt types, never a general rewards/deck screen.
+    internal CombatState? OriginCombat;
+
+    public bool IsOpen
+    {
+        get
+        {
+            if (Task == null || Task.IsCompleted) return false;
+            if (OriginCombat == null) return true;
+            return CombatManager.Instance is { IsInProgress: true } cm
+                && ReferenceEquals(OriginCombat, cm.DebugOnlyGetState());
+        }
+    }
 
     public override string ToString() => $"#{Serial} {Entry}/{Kind}";
 }
@@ -184,6 +198,15 @@ public static class SelectionCapture
         else
         {
             prompt = new SelectionPrompt { Serial = ++_serial, Entry = entry };
+            // Capture here, before calling the game. A nested FromHand shares
+            // the outer record, even if the combat ends before Post runs.
+            if ((entry is CardSelectEntry.Hand or CardSelectEntry.HandForDiscard
+                or CardSelectEntry.HandForUpgrade or CardSelectEntry.CombatPile
+                or CardSelectEntry.CombatPileFiltered)
+                && CombatManager.Instance is { IsInProgress: true } cm)
+            {
+                prompt.OriginCombat = cm.DebugOnlyGetState();
+            }
             if (player != null)
             {
                 prompt.Player = player;
